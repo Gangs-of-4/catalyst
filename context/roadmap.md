@@ -4,7 +4,11 @@ A shared map, not a task tracker. Milestones carry capability checklists (C1–C
 
 Milestones are not strictly sequential. M4 can run alongside M1, and anyone can pick up anything (`context/team.md`).
 
-## Phase 2 program deliverable (due 15 Nov 2026)
+## Current focus: pilot-ready in one week (23–29 Dec 2026)
+
+[`context/pilot-ready-plan.md`](pilot-ready-plan.md) is the plan for this week: the code the north star needs, built and tested on web calls, with the outside work (number, Meta verification, mentor review, clinic baseline) started in parallel. Tick the capabilities below as its tasks meet their "done when".
+
+## Phase 2 program deliverable (15 Nov 2026, closed)
 
 The multi-business build (clinic + wholesale templates, self-serve onboarding, WhatsApp per business, usage evidence) follows its own milestones, **Phase 2 M0–M12**, in [`context/phase2-plan.md`](phase2-plan.md). They are separate from the M0–M5 below. Progress is tracked in that file's table. Tick capabilities here only when their "done when" in `mvp.md` is met.
 

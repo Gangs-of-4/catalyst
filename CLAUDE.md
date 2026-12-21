@@ -2,7 +2,9 @@
 
 Entry point for any agent working in this repo. Read this, then `context/mvp.md`, before planning work.
 
-**Phase 2 (program deliverable, due 15 Nov 2026):** also read `context/phase2-plan.md`. It is the approved build plan: milestones M0–M12, the track split and the 2-person split, the cut order, risks, and the team lead's answers. Its milestones (M0–M12) are separate from the roadmap's M0–M5.
+**Current focus (23–29 Dec 2026): pilot-ready in one week.** Also read `context/pilot-ready-plan.md`. It lists the tracks (A natural conversation, B safety, C escalation and reminders, D reliability and setup, E outside work), the day-by-day plan, the cut order and the decisions needed. Top priority: the agent sounds robotic, so fix that first (Track A).
+
+**Phase 2 (program deliverable, 15 Nov 2026) is closed.** `context/phase2-plan.md` is now history: read it only for how the multi-business build was designed. Its milestones (M0–M12) are separate from the roadmap's M0–M5.
 
 ## What we're building
 
@@ -93,7 +95,8 @@ Tags: **[MVP]** applies now. **[Post-MVP]** applies once that part exists. The f
 ```
 context/       mvp.md (source of truth) · feature-backlog · contracts · architecture
                decisions (ADRs + D1–D7) · roadmap (M0–M5) · go-live-checklist · spikes
-               coding-rules · team (work areas) · glossary · phase2-plan (Phase 2 build plan)
+               coding-rules · team (work areas) · glossary · pilot-ready-plan (current week)
+               phase2-plan (Phase 2 build plan, closed)
 verticals/     _template/ (copy to start) · clinic/ (DRAFT)
 backend/src/   api core models workers providers/{llm,stt,tts,voice_orchestrator,telephony}
                agents knowledge booking safety channels/whatsapp verticals compliance
