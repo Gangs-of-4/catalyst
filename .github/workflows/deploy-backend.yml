@@ -60,6 +60,11 @@ jobs:
       - name: Copy the templates into backend/
         run: cp -r verticals backend/verticals
 
+      # Vercel's builder prefers pyproject.toml over requirements.txt. Ours holds only Black and Ruff
+      # settings, so the build "passed" with no dependencies in it. Remove it from this checkout.
+      - name: Make the build install requirements.txt
+        run: rm backend/pyproject.toml
+
       - name: Pull Vercel production settings and env vars
         run: npx --yes vercel@65.1.0 pull --yes --environment=production --token="$VERCEL_TOKEN"
 
@@ -69,7 +74,7 @@ jobs:
       - name: Deploy prebuilt output to production
         id: deploy
         run: |
-          url="$(npx --yes vercel@65.1.0 deploy --prebuilt --prod --token="$VERCEL_TOKEN")"
+          url="$(npx --yes vercel@65.1.0 deploy --prebuilt --prod --yes --token="$VERCEL_TOKEN")"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       # The production domain, not the deployment's own URL: with Vercel Deployment Protection
