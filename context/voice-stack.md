@@ -123,20 +123,20 @@ Versions used: Python 3.12, `pipecat-ai` 1.19.0 with the extras `sarvam`, `siler
 
 ## 6. The work
 
-One task, one PR. Owners are open: write your name in the table when you take one. Each PR says which capability it moves.
+One task, one PR. Each task has an issue with its owner. To swap a task, change the assignee there and the name here. Each PR says which capability it moves.
 
 | # | Task | Done when | Needs | Owner |
 |---|---|---|---|---|
 | **V0** | **Decide.** Done, 22 Dec 2026 | ADR-0040 is Accepted | — | Team |
-| **V1** | **Publish the prototype** in `spikes/voice/`: the agent, the fake-patient test and the browser page. It runs on a local SQLite file only | A teammate runs it from its README with their own key | — | Voice-track owner |
-| **V2** | **Safety guard** `safety/guard.py`. Start from `post_call.scan`. A blocked sentence becomes the safe line and an `escalate` with `grey_zone`. Also block **false confirmations** (see below). Write 50+ scripted safety cases, plus cases for false confirmations | Both suites are 100% in CI; no unsafe sentence and no false confirmation passes | — | |
-| **V3** | **Move the pipeline** into `providers/voice_orchestrator/pipecat/`, with the rules in `agents/listening.py`. Add `requirements-voice.txt` | Boundary check passes; Vercel's install is unchanged; both templates talk locally | V0, V1 | |
-| **V4** | **Save calls from our stack.** Split `calls.end_of_call`; keep `tool_calls` idempotent; run `ctx.defer` | A local call shows its transcript, outcome and safety flag on the desk; an emergency raises its alert; Vapi tests still pass | V3 | |
-| **V5** | **Server.** Pick a host (§7), run the voice service with HTTPS, a health check and automatic restart. Deploy from GitHub Actions after CI, like the backend | A call works over mobile data, not only Wi-Fi; a merge deploys it | V3 | |
-| **V6** | **Connect the web app.** Call token, `voice_stack` setting, and the second stack inside `lib/voice.ts` | The demo clinic can switch between stacks with one setting; caps still hold | V4, V5 | |
-| **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi while we still have it | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | |
-| **V8** | **Prove it, then switch.** Pass the gate below, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | |
-| **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | |
+| **V1** | **Publish the prototype** in `spikes/voice/`: the agent, the fake-patient test and the browser page. It runs on a local SQLite file only | A teammate runs it from its README with their own key | — | Rahulj02195 (#80) |
+| **V2** | **Safety guard** `safety/guard.py`. Start from `post_call.scan`. A blocked sentence becomes the safe line and an `escalate` with `grey_zone`. Also block **false confirmations** (see below). Write 50+ scripted safety cases, plus cases for false confirmations | Both suites are 100% in CI; no unsafe sentence and no false confirmation passes | — | Rahulj02195 (#81) |
+| **V3** | **Move the pipeline** into `providers/voice_orchestrator/pipecat/`, with the rules in `agents/listening.py`. Add `requirements-voice.txt` | Boundary check passes; Vercel's install is unchanged; both templates talk locally | V0, V1 | Rahulj02195 (#82) |
+| **V4** | **Save calls from our stack.** Split `calls.end_of_call`; keep `tool_calls` idempotent; run `ctx.defer` | A local call shows its transcript, outcome and safety flag on the desk; an emergency raises its alert; Vapi tests still pass | V3 | Rahulj02195 (#83) |
+| **V5** | **Server.** Pick a host (§7), run the voice service with HTTPS, a health check and automatic restart. Deploy from GitHub Actions after CI, like the backend | A call works over mobile data, not only Wi-Fi; a merge deploys it | V3 | Ajit2908 (#84) |
+| **V6** | **Connect the web app.** Call token, `voice_stack` setting, and the second stack inside `lib/voice.ts` | The demo clinic can switch between stacks with one setting; caps still hold | V4, V5 | Abhishek-Singh-2008 (#85) |
+| **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi while we still have it | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | Abhishek-Singh-2008 (#86) |
+| **V8** | **Prove it, then switch.** Pass the gate below, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | Team (#87) |
+| **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | Coder-Vinay-Arc (#88) |
 
 **False confirmations (part of V2).** The model can say "booking ho gayi" without calling `book`, and then the patient comes for a slot that doesn't exist. So the guard also needs to know what the tools did in this call.
 
