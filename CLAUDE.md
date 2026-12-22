@@ -52,7 +52,7 @@ The repo guides; it never blocks. Members choose what they work on. Your job is 
 - **Verticals are config:** `verticals/<name>/`. Core code never branches on vertical.
 - **WhatsApp is its own module.** Preview-and-confirm applies to every write.
 - **Telephony.** The clinic number forwards conditionally to the pilot number. **Never transfer back to the forwarding number**; use contact-chain mobiles only.
-- **Voice stack.** Vapi is live today (ADR-0029). We propose to replace it with our own: Pipecat + Sarvam on an always-on server (ADR-0040, Proposed). **Before any voice work, read `context/voice-stack.md`**: design, tasks V0–V9 and known traps. Don't change the live Vapi path unless your task says so.
+- **Voice stack.** Vapi is live today (ADR-0029). We are replacing it with our own: Pipecat + Sarvam on an always-on server (ADR-0040, Accepted, not built yet). **Before any voice work, read `context/voice-stack.md`**: design, tasks V0–V9 and known traps. Don't change the live Vapi path unless your task says so.
 - **The pilot number (D2) is a Proposed ADR.** Build telephony behind `TelephonyProvider`.
 
 Details are in `context/architecture.md`; its §1 separates what runs today from the target.
@@ -82,7 +82,7 @@ Tags: **[MVP]** applies now. **[Post-MVP]** applies once that part exists. The f
 |---|---|
 | Backend | Python 3.12 + FastAPI |
 | Database | PostgreSQL: Neon, Singapore, today (ADR-0039); SQLite locally. RLS and pgvector are not on yet |
-| Voice | today Vapi (ADR-0029); proposed: self-hosted Pipecat + Sarvam (ADR-0040, `context/voice-stack.md`) |
+| Voice | today Vapi (ADR-0029); next: self-hosted Pipecat + Sarvam (ADR-0040, `context/voice-stack.md`) |
 | Telephony | behind `TelephonyProvider`; provider by spike S1 (D2) |
 | WhatsApp | Meta WhatsApp Business Platform: utility templates, paid per message (D5) |
 | Frontend | Vite + React + TypeScript + Tailwind + shadcn/ui single-page app (ADR-0042), replacing the static pages page by page in Phase 2 M8; hosted on Vercel, deployed by GitHub Actions (ADR-0036); calls `/api` through the Vercel rewrite (ADR-0041) |

@@ -1,6 +1,6 @@
 # `backend/src/providers/voice_orchestrator/`
 
-**Purpose.** Runs the call. Today: `vapi.py`, live for every business. Proposed next: our own stack in `pipecat/` (ADR-0040). Design, settings and tasks: `context/voice-stack.md`.
+**Purpose.** Runs the call. Today: `vapi.py`, live for every business. Next: our own stack in `pipecat/` (ADR-0040). Design, settings and tasks: `context/voice-stack.md`.
 
 **Capabilities served.** C1, C2, C6 (failover message)
 

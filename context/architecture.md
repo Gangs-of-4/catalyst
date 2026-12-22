@@ -37,7 +37,7 @@ flowchart LR
 
 ### 1.2 Target: our own voice stack
 
-**Proposed (ADR-0040).** Only the voice part changes.
+**Accepted (ADR-0040), not built yet.** Only the voice part changes.
 
 ```mermaid
 flowchart LR
@@ -205,7 +205,7 @@ class LLMProvider(Protocol):
     async def embed(self, text: str) -> list[float]: ...
 ```
 
-**STT and TTS on our own stack.** Pipecat already gives every speech vendor the same shape, so `voice-stack.md` §3 proposes not building `SpeechToText` and `TextToSpeech` for it. This differs from ADR-0040's wording and is for the team to settle in that review. Every implementation of an interface we do build passes a shared contract test.
+**STT and TTS on our own stack.** Pipecat already gives every speech vendor the same shape, so we don't build `SpeechToText` and `TextToSpeech` for it (ADR-0040, decision 3). Every implementation of an interface we do build passes a shared contract test.
 
 ---
 

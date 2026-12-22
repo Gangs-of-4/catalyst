@@ -2,7 +2,7 @@
 
 Read this before touching any voice code. It says what we are building instead of Vapi, where each piece goes, what we already measured, and the work split into tasks.
 
-**Status: Proposed.** This is the plan for ADR-0040. A laptop prototype works. **Vapi stays live for every business until task V8.** V0, V1 and V2 can start now. Don't start V3 or later until the team marks ADR-0040 Accepted.
+**Status: Accepted (ADR-0040, 22 Dec 2026).** The team agreed to remove Vapi. A laptop prototype works. **Vapi stays live for every business until task V8.** Tasks can start in the order §6 gives.
 
 **Moves forward:** C2 (natural conversation), C5 (patient safety), C1 (phone line, later).
 
@@ -81,7 +81,7 @@ Vendor code stays inside `providers/` (ADR-0014). `scripts/check_provider_bounda
 
 **The voice service imports our backend code directly.** It is the same repo and the same Python, run as a second process with its own `DATABASE_URL`. It does not call our tools over HTTP. That removes a network hop on every tool call and keeps one implementation of booking. `contracts.md` §1 already keeps the tool logic separate from its transport.
 
-**`SpeechToText` and `TextToSpeech`** (`architecture.md` §8) are not needed for this. Pipecat already gives every vendor the same shape, so changing one means changing one block in `pipeline.py`. ADR-0040 says Sarvam sits behind those interfaces; the team should settle this difference when it reviews the ADR.
+**`SpeechToText` and `TextToSpeech`** (`architecture.md` §8) are not needed for this. Pipecat already gives every vendor the same shape, so changing one means changing one block in `pipeline.py`. ADR-0040 records this (decision 3).
 
 ---
 
@@ -127,18 +127,18 @@ One task, one PR. Owners are open: write your name in the table when you take on
 
 | # | Task | Done when | Needs | Owner |
 |---|---|---|---|---|
-| **V0** | **Decide.** Team reviews ADR-0040 against §2, and settles the plan in PR #70 (see §8) | ADR-0040 is Accepted or Rejected | — | Team |
+| **V0** | **Decide.** Done, 22 Dec 2026 | ADR-0040 is Accepted | — | Team |
 | **V1** | **Publish the prototype** in `spikes/voice/`: the agent, the fake-patient test and the browser page. It runs on a local SQLite file only | A teammate runs it from its README with their own key | — | Voice-track owner |
 | **V2** | **Safety guard** `safety/guard.py`. Start from `post_call.scan`. A blocked sentence becomes the safe line and an `escalate` with `grey_zone`. Write 50+ scripted cases | Suite is 100% in CI; no unsafe sentence passes | — | |
 | **V3** | **Move the pipeline** into `providers/voice_orchestrator/pipecat/`, with the rules in `agents/listening.py`. Add `requirements-voice.txt` | Boundary check passes; Vercel's install is unchanged; both templates talk locally | V0, V1 | |
 | **V4** | **Save calls from our stack.** Split `calls.end_of_call`; keep `tool_calls` idempotent; run `ctx.defer` | A local call shows its transcript, outcome and safety flag on the desk; an emergency raises its alert; Vapi tests still pass | V3 | |
 | **V5** | **Server.** Pick a host (§7), run the voice service with HTTPS, a health check and automatic restart. Deploy from GitHub Actions after CI, like the backend | A call works over mobile data, not only Wi-Fi; a merge deploys it | V3 | |
 | **V6** | **Connect the web app.** Call token, `voice_stack` setting, and the second stack inside `lib/voice.ts` | The demo clinic can switch between stacks with one setting; caps still hold | V4, V5 | |
-| **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | |
+| **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi while we still have it | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | |
 | **V8** | **Prove it, then switch.** Fake-patient suite, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | |
 | **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | |
 
-V2 is useful whatever the team decides, because the Vapi route needs the same guard.
+**Start with V1 and V2.** They don't depend on each other, and V2 also helps the Vapi route, which needs the same guard.
 
 ---
 
@@ -157,9 +157,9 @@ Don't settle these in code. Write a Proposed ADR or ask the team.
 
 ## 8. How this fits the other plans
 
-- **PR #70 (pilot-ready week)** tunes the agent on Vapi. A1 (test calls), A5 (prompt), B1 (safety suite) and C-3 (failover) help both stacks. A3, A4 and A6 tune Vapi's own voice, turn taking and transcriber, so that work is lost when we switch. B2 there is a guard for Vapi's custom-LLM route; build the check itself in `safety/guard.py` so both stacks share it.
+- **PR #70 (pilot-ready week)** tunes the agent on Vapi. A1 (test calls), A5 (prompt), B1 (safety suite) and C-3 (failover) help both stacks. A3, A4 and A6 tune Vapi's own voice, turn taking and transcriber, so that work is lost when we switch. The plan in #70 will be changed later to match. B2 there is a guard for Vapi's custom-LLM route; build the check itself in `safety/guard.py` so both stacks share it.
 - **Issue #71, Part B** puts Sarvam's voice inside Vapi. This design replaces it.
-- **ADR-0029** (Vapi) stays Accepted until ADR-0040 is.
+- **ADR-0029** (Vapi) is the interim stack. It becomes Superseded when V8 is done.
 
 ---
 
