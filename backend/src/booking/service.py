@@ -147,8 +147,12 @@ def find_slots(
     pref_time: str | None = None,
     resource_id: str | None = None,
     limit: int = 3,
+    window: tuple[str, str] | None = None,
 ) -> list[Slot]:
-    """The `limit` slots nearest to the preferred time on `day`, or on the next open day within a week."""
+    """The `limit` slots nearest to the preferred time on `day`, or on the next open day within a week.
+
+    `window` (from, until) is a part of the day instead of a time: only slots inside it, or the
+    nearest ones to it when that day has none inside."""
     for offset in range(SEARCH_DAYS + 1):
         d = day + timedelta(days=offset)
         slots = free_slots(conn, s, d, resource_id)
@@ -158,9 +162,16 @@ def find_slots(
         by_time: dict[str, Slot] = {}
         for sl in slots:
             by_time.setdefault(sl.time, sl)
-        target = _minutes(pref_time) if pref_time else 0
+        if window:
+            first, last = _minutes(window[0]), _minutes(window[1])
+            inside = [sl for t, sl in by_time.items() if first <= _minutes(t) < last]
+            if inside:
+                return sorted(inside, key=lambda sl: sl.time)[:limit]
+        else:
+            first = last = _minutes(pref_time) if pref_time else 0
         ordered = sorted(
-            by_time.values(), key=lambda sl: (abs(_minutes(sl.time) - target), sl.time)
+            by_time.values(),
+            key=lambda sl: (max(first - _minutes(sl.time), _minutes(sl.time) - last, 0), sl.time),
         )
         return sorted(ordered[:limit], key=lambda sl: sl.time)
     return []

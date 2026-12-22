@@ -115,6 +115,12 @@ PERIODS = {
     "raat": "night",
     "रात": "night",
 }
+PARTS_OF_DAY = {  # period -> (what to call it, from, until)
+    "am": ("morning", "00:00", "12:00"),
+    "noon": ("afternoon", "12:00", "16:00"),
+    "pm": ("evening", "16:00", "24:00"),
+    "night": ("night", "19:00", "24:00"),
+}
 FRACTIONS = {  # (minutes, hour offset)
     "saade": (30, 0),
     "sade": (30, 0),
@@ -226,6 +232,11 @@ def parse_time(text: str | None) -> str | None:
     if hour == 0:
         hour = 12
     return _apply_period(hour, mnt, period, bare=True)
+
+
+def parse_part_of_day(text: str | None) -> tuple[str, str, str] | None:
+    """'shaam' -> ('evening', '16:00', '24:00'). For finding slots only: booking needs a clock time."""
+    return PARTS_OF_DAY.get(_period(_norm(text)) or "") if text else None
 
 
 def _period(t: str) -> str | None:

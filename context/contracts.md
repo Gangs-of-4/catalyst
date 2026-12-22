@@ -59,7 +59,7 @@ On `found: false` the agent says it doesn't know, takes name and number, and cal
 ] }
 ```
 
-Returns the 2–3 nearest free slots, respecting availability rules and blocks. `resource_id: null` means any resource.
+Returns the 2–3 nearest free slots, respecting availability rules and blocks. `resource_id: null` means any resource. A part of the day with no hour ("kal shaam") returns only slots in that part; if none are free, the result says so and gives the nearest ones that day.
 
 ### 1.3 `book`
 
