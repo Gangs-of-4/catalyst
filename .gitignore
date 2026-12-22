@@ -39,3 +39,4 @@ backend/data/
 .vercel/
 frontend/dist/
 frontend/app/dist/
+backend/verticals/

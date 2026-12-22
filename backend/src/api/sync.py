@@ -105,6 +105,19 @@ def _sync_demo_agents() -> dict[str, str]:
     return {template: sync_tenant_agent(tid) for template, tid in todo.items()}
 
 
+def sync_all_agents() -> dict[str, str]:
+    """Re-sync every business's assistant, so each one's server URL follows PUBLIC_URL after a move to
+    a new host (issue #71). Returns {business id: the settings-page message}. Never raises."""
+    conn = db.connect_unchecked()
+    try:
+        ids = [
+            r["id"] for r in conn.execute("SELECT id FROM tenants ORDER BY created_at").fetchall()
+        ]
+    finally:
+        conn.close()
+    return {tid: sync_agent(tid) for tid in ids}
+
+
 def sync_tenant_agent(tid: str) -> str:
     """Create or update one business's own assistant. Returns "updated", "not_configured" or "failed"
     (the values contracts.md §6 gives the pages). Never raises: the business exists either way."""

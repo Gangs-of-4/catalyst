@@ -28,7 +28,7 @@ from .api import (
     whatsapp,
 )
 from .core import db, tenancy
-from .core.config import env
+from .core.config import env, on_serverless
 from .core.log import log
 
 
@@ -49,7 +49,10 @@ async def lifespan(app: FastAPI):
     finally:
         conn.close()
     # Off the startup path: Vapi can take seconds, and the health check shouldn't wait for it.
-    threading.Thread(target=sync.sync_demo_agents, daemon=True).start()
+    # Not on serverless: a cold start would repeat it, and the thread can be frozen mid-call once
+    # the response is sent. There, POST /api/admin/sync-agents does it after a deploy (issue #71).
+    if not on_serverless():
+        threading.Thread(target=sync.sync_demo_agents, daemon=True).start()
     yield
 
 

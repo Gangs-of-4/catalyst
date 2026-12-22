@@ -7,9 +7,8 @@ import uuid
 
 from . import db
 from . import phone as ph
-from .config import REPO_ROOT
+from .config import VERTICALS_DIR
 
-VERTICALS_DIR = REPO_ROOT / "verticals"
 DEMO_PUBLIC_ID = "demo-{template}"
 
 
