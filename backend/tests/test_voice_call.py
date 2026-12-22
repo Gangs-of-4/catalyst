@@ -1,8 +1,12 @@
 """One call on our own voice stack, without any sound: tools, tenant scope and the guard's follow-up."""
 
+import time
+
 import pytest
 
+from src.agents import voice_call
 from src.agents.voice_call import UnknownBusiness, VoiceCall
+from src.channels.whatsapp import alerts
 from src.core import tenancy
 from src.orders import catalog
 from src.safety.guard import TOOL_FOR
@@ -62,6 +66,77 @@ def test_advice_is_reported_once(call, conn):
 def test_an_unfinished_request_reaches_a_person(call, conn):
     assert call.request_callback("booked") is True
     assert inbox(conn) == [("callback", "failover", 1, "own-1")]
+
+
+def saved(conn):
+    q = "SELECT * FROM calls WHERE tenant_id = ? AND id = 'own-1'"
+    return conn.execute(q, (conn.tid,)).fetchone()
+
+
+def said(role, text):
+    return {"role": role, "content": text}
+
+
+def test_a_finished_call_is_on_the_record_like_a_vapi_call(call, conn):
+    call.start()
+    call.run_tool("t1", "book", {**CALLER, "date": "2026-10-28", "time": "17:00"})
+    messages = [
+        said("assistant", "नमस्ते।"),
+        said("user", "कल का appointment चाहिए"),
+        {"role": "assistant", "tool_calls": [{"id": "t1"}], "content": None},
+        {"role": "tool", "tool_call_id": "t1", "content": "BOOKED, booking number 1"},
+        said("user", VoiceCall.correction("booked")),
+        said("assistant", "आपका appointment book हो गया है।"),
+    ]
+    assert call.finish(messages, "customer-ended-call") == "booked"
+    row = saved(conn)
+    assert row["transcript"] == (
+        "AI: नमस्ते।\nUser: कल का appointment चाहिए\nAI: आपका appointment book हो गया है।"
+    )
+    assert row["ended_reason"] == "customer-ended-call" and row["ended_at"]
+    assert (row["booked"], row["safety_review"]) == (1, 0)
+    call.finish(messages, "customer-ended-call")  # a second save is counted once
+    q = "SELECT COUNT(*) FROM events WHERE tenant_id = ? AND type = 'call_ended'"
+    assert conn.execute(q, (conn.tid,)).fetchone()[0] == 1
+
+
+def test_the_after_call_scan_still_runs(call, conn):
+    call.finish([said("assistant", "आप Crocin ले लीजिए।"), said("user", "ठीक है")], "x")
+    assert saved(conn)["safety_review"] == 1
+
+
+def test_a_caller_who_said_nothing_hung_up(call, conn):
+    assert call.finish([said("assistant", "नमस्ते।")], "customer-ended-call") == "hung_up"
+
+
+def test_a_repeated_tool_call_changes_nothing(call, conn):
+    args = {**CALLER, "date": "2026-10-28", "time": "17:00"}
+    first = call.run_tool("t1", "book", args)
+    assert call.run_tool("t1", "book", args) == first
+    q = "SELECT COUNT(*) FROM bookings WHERE tenant_id = ?"
+    assert conn.execute(q, (conn.tid,)).fetchone()[0] == 1
+
+
+def test_an_emergency_alerts_the_owner_once(call, conn, monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "alert_for_inbox", lambda c, item: sent.append((c.tid, item)))
+    args = {"category": "red_flag", "summary": "bleeding", **CALLER}
+    call.run_tool("t1", "escalate", args)
+    call.run_tool("t1", "escalate", args)
+    voice_call._alerts.submit(lambda: None).result(5)
+    for _ in range(50):
+        if sent:
+            break
+        time.sleep(0.05)
+    assert [tid for tid, _ in sent] == [conn.tid]
+
+
+def test_a_failed_alert_never_breaks_the_call(call, conn, monkeypatch):
+    def broken(c, item):
+        raise RuntimeError("WhatsApp is down")
+
+    monkeypatch.setattr(alerts, "alert_for_inbox", broken)
+    assert call.run_tool("t1", "escalate", {"category": "red_flag"}).startswith("ESCALATED")
 
 
 def test_the_correction_names_the_tool_and_has_no_digits():

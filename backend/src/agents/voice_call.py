@@ -6,7 +6,8 @@ Every method that touches the database opens its own short connection and blocks
 calls them in a worker thread."""
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from ..core import db, tenancy
@@ -22,6 +23,20 @@ END_CALL = {
     "description": "End the phone call. Use only after the caller is done and you said goodbye.",
     "parameters": {"type": "object", "properties": {}, "required": []},
 }
+
+
+# Owner alerts are sent here, so a slow WhatsApp never holds up the caller. Its threads finish what
+# they started even if the call, or the service, is ending.
+_alerts = ThreadPoolExecutor(max_workers=4, thread_name_prefix="voice-alert")
+
+CORRECTION_MARK = "[System check, not the caller."
+
+
+def _send(job: Callable[[], None]) -> None:
+    try:
+        job()
+    except Exception as e:  # no message text: it can carry caller details
+        log.error("voice: an alert failed: %s", type(e).__name__)
 
 
 class UnknownBusiness(LookupError):
@@ -56,6 +71,31 @@ class VoiceCall:
         )
         self._advice_reported = False
 
+    def start(self) -> None:
+        """Record that the call began."""
+        with self._conn() as conn:
+            calls.touch(conn, self.call_id)
+
+    def finish(self, messages: list, ended_reason: str) -> str:
+        """Save the finished call from the conversation the model saw. What the guard blocked was never
+        spoken, so it isn't in there. Returns the outcome."""
+        lines = []
+        for m in messages:
+            text = m.get("content") if isinstance(m, dict) else None
+            if not isinstance(text, str) or not text.strip() or text.startswith(CORRECTION_MARK):
+                continue
+            if m.get("role") in ("assistant", "user"):
+                lines.append((m["role"], " ".join(text.split())))
+        who = {"assistant": "AI", "user": "User"}
+        report = calls.Report(
+            transcript="\n".join(f"{who[role]}: {text}" for role, text in lines),
+            assistant_lines=[text for role, text in lines if role == "assistant"],
+            user_spoke=any(role == "user" for role, _ in lines),
+            ended_reason=ended_reason,
+        )
+        with self._conn() as conn:
+            return calls.finish(conn, self.call_id, report)
+
     @contextmanager
     def _conn(self) -> Iterator[db.Conn]:
         conn = db.connect().for_tenant(self.tenant_id)
@@ -73,7 +113,9 @@ class VoiceCall:
                 call_id=self.call_id,
                 caller_phone=self.caller_phone,
             )
-            result = tools.run(ctx, name, args, self.allowed)
+            result = tools.run_once(ctx, tool_call_id, name, args, self.allowed)
+        for job in ctx.defer:  # the urgent alerts: without this an emergency reaches nobody
+            _alerts.submit(_send, job)
         self.guard.tool_result(name, result)
         log.info("voice: call %s tool %s", self.call_id, name)
         return result
@@ -112,7 +154,7 @@ class VoiceCall:
         """What the model is told after a false confirmation. It has no digits, so it can't be
         mistaken for part of a caller's number."""
         return (
-            f"[System check, not the caller. You said something was done ({claim}), but no tool has "
+            f"{CORRECTION_MARK} You said something was done ({claim}), but no tool has "
             f"done it in this call. The caller did not hear it. If you have every detail and the caller "
             f"agreed, call {TOOL_FOR[claim]} now. If a detail is missing, ask for it. Never say it is "
             "done before the tool says so.]"

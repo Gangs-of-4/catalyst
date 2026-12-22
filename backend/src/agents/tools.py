@@ -606,3 +606,22 @@ def run(ctx: Ctx, name: str, args: dict, allowed: set[str] | None = None) -> str
             frame.lineno,
         )
         return FAILOVER
+
+
+def run_once(
+    ctx: Ctx, tool_call_id: str, name: str, args: dict, allowed: set[str] | None = None
+) -> str:
+    """`run`, but a repeated `tool_call_id` gets the first result and changes nothing."""
+    cached = ctx.conn.execute(
+        "SELECT result FROM tool_calls WHERE tenant_id = ? AND id = ?", (ctx.conn.tid, tool_call_id)
+    ).fetchone()
+    if cached:
+        return cached["result"]
+    result = run(ctx, name, args, allowed)
+    with ctx.conn:
+        ctx.conn.execute(
+            "INSERT INTO tool_calls (tenant_id, id, result, created_at)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            (ctx.conn.tid, tool_call_id, result, db.stamp()),
+        )
+    return result
