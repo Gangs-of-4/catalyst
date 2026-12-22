@@ -1,8 +1,8 @@
 # Pilot-ready plan: one week (23–29 Dec 2026)
 
-**Status:** Draft, proposed by Abhishek on 2026-12-22. Needs the team's agreement before Day 1.
+**Status:** Draft, proposed by Abhishek on 2026-12-22. It becomes the current focus only after the team agrees on PR #70. This line changes to "Agreed by the team on PR #70, <date>" just before that PR merges.
 
-**Goal.** At the end of this week the product is **pilot-ready**. All the code the north star needs is built and tested on web calls. The only things left before a real clinic goes live are outside our code: the phone number, Meta verification, the mentor's review and the clinic's baseline week.
+**Goal.** At the end of this week the product is **pilot-ready**. All the code the north star needs is built and tested on web calls. The [go-live blockers](#go-live-blockers) list everything that must still be done before a real clinic goes live. Most of it is outside our code: the phone number, Meta verification, the mentor's review and the clinic's baseline week. It also includes Postgres RLS (D-7), if it doesn't fit this week, and the data residency decision.
 
 **This is not the full north star.** The MVP is done when the pilot clinic runs on its real number for one week (`mvp.md`). That can't happen this week. It needs things we don't control:
 
@@ -31,7 +31,7 @@ We **start** all four this week (Track E), so they run in parallel with the code
 | C8 | Doctor on WhatsApp | Works on the Twilio sandbox | Run one full update end to end |
 | C9 | Reminders | No code | **Track C** |
 | C10 | Proof of value | Tags and stats exist | Weekly summary with a calls-saved figure |
-| C11 | Privacy and reliability | App-level scoping; Singapore hosting | Ops alerts; consent wording; recording notice |
+| C11 | Privacy and reliability | App-level scoping, no RLS; Singapore hosting under ADR-0039's Phase 2 exception | Postgres RLS (D-7); residency decision (Day 1); ops alerts; consent wording; recording notice |
 | C12 | Setup | Self-serve signup | Set up the pilot clinic from its real config |
 
 ---
@@ -96,6 +96,7 @@ B2 is the riskiest task this week: streaming, plus latency on Render's free tier
 | D-4 | **Pilot clinic config** from the clinic's real answers (E4): doctors, hours, services, approved answers, red-flag list, emergency line. | `scripts/` sets it up in one command |
 | D-5 | **Move the backend from Render to Vercel Hobby** (team decision, 2026-12-22), to end Render's minute-long sleep. Same Vercel project as the frontend, function region `sin1` next to the Neon database, Neon's pooled connection URL. Update Vapi and Twilio webhook URLs. Keep Render running until Vercel passes the 10 test calls. Proposed ADR, because it changes ADR-0039. Move to Vercel Pro once partners pay (Hobby is non-commercial). | First call answered within 3 s; Render switched off |
 | D-6 | **Scheduled tick from the Cloudflare Worker.** A Cron Trigger calls a protected backend tick endpoint every few minutes; alerts (C-2) and reminders (C-4) run on that tick. Vercel Hobby can't do this: its cron runs once a day, and Schedules have 15-minute jitter. | Tick runs on schedule; a missed tick is logged |
+| D-7 | **Postgres RLS (C11, ADR-0016).** ADR-0039 accepted app-level scoping for Phase 2 only, but C11 requires `tenant_id` + RLS.<br>• Turn on RLS with `FORCE` on every tenant table in Neon.<br>• The app connects as a non-owner role, and each transaction sets its tenant with `SET LOCAL`, because Neon's pooled URL runs in transaction mode (VERIFY).<br>• The app-level scoping helper stays as a second layer. | The isolation tests also run on Postgres with RLS on: business A can't read or change business B's rows, even with the scoping helper bypassed. **Go-live blocker** if it slips |
 
 ### Track E: outside work (starts Day 1, runs in parallel)
 
@@ -103,7 +104,7 @@ B2 is the riskiest task this week: streaming, plus latency on Render's free tier
 |---|---|---|
 | E1 | **Phone number (D2).** Pick a provider, buy the number, start KYC, and check that conditional forwarding works (spike S1). | Team; it costs money |
 | E2 | **Meta WhatsApp Business** verification and the three utility templates (reminder, alert, summary) (D5). | Team; per-message cost |
-| E3 | **Mentor meeting** on the consent and recording wording (DPDP). | Our mentor |
+| E3 | **Mentor meeting** on the consent and recording wording (DPDP), and on storing patient name and phone in Singapore (the residency decision below). | Our mentor |
 | E4 | **Clinic meeting.** Fill `context/go-live-checklist.md`: answer mode, backup chain, red-flag list, emergency line, voice, reminder time. **Start the missed-call baseline count.** | Doctor A |
 
 ---
@@ -118,8 +119,8 @@ B2 is the riskiest task this week: streaming, plus latency on Render's free tier
 | 2 | Thu 24 Dec | A2 fixed. A3 voice test. A4 turn-taking. B1 suite halfway. C-1 and C-3. D-5 backend on Vercel (Render still live). |
 | 3 | Fri 25 Dec | Light day. A5 prompt rewrite. D-3. |
 | 4 | Sat 26 Dec | A6 transcriber. B2 guard. D-6 tick. C-2 alert. D-1 ops alerts. Switch webhooks to Vercel once the 10 test calls pass. |
-| 5 | Sun 27 Dec | B2 finished, B3 latency. C-4 reminders. C-5 summary. D-2 consent draft. |
-| 6 | Mon 28 Dec | B4 suite at 100%. A7 re-score. D-4 clinic config (if E4 is done). D-5. |
+| 5 | Sun 27 Dec | B2 finished, B3 latency. C-4 reminders. C-5 summary. D-2 consent draft. D-7 RLS started. |
+| 6 | Mon 28 Dec | B4 suite at 100%. A7 re-score. D-4 clinic config (if E4 is done). D-5. D-7 RLS tests on Postgres. |
 | 7 | Tue 29 Dec | Full rehearsal: 10 calls on the final stack, one WhatsApp update end to end, a red flag escalated, a reminder and a summary received. Tick capabilities in `roadmap.md`. List what's left for go-live. |
 
 ## Cut order if we fall behind
@@ -137,8 +138,22 @@ Cut from the top first:
 
 - **Hosting (decided 2026-12-22).** The backend moves to Vercel Hobby (D-5); the database stays on Neon's free Postgres. Postgres stays, not MongoDB: double-booking is blocked by a Postgres constraint (C4), and all our SQL and tests are Postgres. For vector search we use the pgvector extension on Neon (VERIFY it is on the free plan), not a separate vector database. A self-run database in Docker is ruled out for now: Vercel can't run one, and a VM adds work we can't afford this week. Free limits to VERIFY: Neon storage and compute hours, Vercel function hours. Upgrade both once partners pay. Done on 2026-12-22: the Vercel project moved to the team's Catalyst account (same URL, deploy tested), and an empty backend project `catalyst-api` (region `sin1`, root `backend/`) was created there. Its env vars come from Render, copied by the member who owns Render. Moving the other service accounts is issue #69.
 - **D7: job runner** for alerts and reminders. Proposed answer: a Cloudflare Worker Cron Trigger calling a tick endpoint (D-6). Write it as a Proposed ADR (VERIFY the Cron Trigger limits on the free plan).
+- **Data residency (C11, rule 9).** ADR-0039 allowed Singapore hosting for Phase 2 only, and says to revisit it before any real phone calls. Moving the backend to Vercel `sin1` keeps the data in Singapore. There are two options:
+  - (a) Keep Singapore, with a consent line, and get the agreement of the team lead and our mentor (E3).
+  - (b) Move the database to an India region. Check whether Neon offers one (VERIFY).
+  
+  Either way, write it as a Proposed ADR. This is a **go-live blocker**.
 - **The voice vendor (A3)**, if the winner costs more than today's. Write a Proposed ADR with the per-minute cost (VERIFY).
 - **Who owns each track.**
+
+## Go-live blockers
+
+No real patient call happens until every item here is done:
+
+- **Outside work:** the number and forwarding (E1), Meta verification and templates (E2), the mentor's review (E3), and the clinic's checklist and baseline week (E4).
+- **Code:** the in-call safety guard with the suite at 100% (B2, B4), and Postgres RLS (D-7).
+- **Decision:** data residency, with ADR-0039 revisited.
+- **Checklist:** `context/go-live-checklist.md`, technical readiness complete.
 
 ## After this week (not in this plan)
 
