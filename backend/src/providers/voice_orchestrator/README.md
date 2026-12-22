@@ -1,6 +1,6 @@
 # `backend/src/providers/voice_orchestrator/`
 
-**Purpose.** `VoiceOrchestrator` interface: managed platform (pilot, if ADR-0029 is accepted) or Pipecat (long-term).
+**Purpose.** Runs the call. Today: `vapi.py`, live for every business. Proposed next: our own stack in `pipecat/` (ADR-0040). Design, settings and tasks: `context/voice-stack.md`.
 
 **Capabilities served.** C1, C2, C6 (failover message)
 

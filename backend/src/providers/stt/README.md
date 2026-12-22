@@ -1,6 +1,6 @@
 # `backend/src/providers/stt/`
 
-**Purpose.** `SpeechToText` interface and implementations. Needed on the Pipecat path; a managed platform brings its own STT.
+**Purpose.** `SpeechToText` interface. Empty today: Vapi brings its own, and our own stack would use Pipecat's Sarvam service directly (`context/voice-stack.md` §3, to be settled with ADR-0040). Don't build here without a task.
 
 **Capabilities served.** C2
 
