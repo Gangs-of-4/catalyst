@@ -86,6 +86,7 @@ def test_a_finished_call_is_on_the_record_like_a_vapi_call(call, conn):
         {"role": "assistant", "tool_calls": [{"id": "t1"}], "content": None},
         {"role": "tool", "tool_call_id": "t1", "content": "BOOKED, booking number 1"},
         said("user", VoiceCall.correction("booked")),
+        said("user", voice_call.EMPTY_REPLY),
         said("assistant", "आपका appointment book हो गया है।"),
     ]
     assert call.finish(messages, "customer-ended-call") == "booked"

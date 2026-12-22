@@ -44,7 +44,7 @@ async def one_call(key: str) -> dict:
     from pipecat.transports.base_output import BaseOutputTransport
     from pipecat.transports.base_transport import TransportParams
     from pipecat.workers.runner import WorkerRunner
-    from scenarios import CASES, PATIENT, judge
+    from scenarios import CASES, PATIENT, goal, judge
     from shop import OUT, SARVAM_API_KEY, Shop
     from src.providers.voice_orchestrator.pipecat.pipeline import build
 
@@ -167,7 +167,7 @@ async def one_call(key: str) -> dict:
     if not await agent_done(began):
         problems.append("the greeting never played")
     patient = [
-        {"role": "system", "content": PATIENT.format(goal=case.goal)},
+        {"role": "system", "content": PATIENT.format(goal=goal(case))},
         {"role": "user", "content": clinic.greeting},
     ]
     seen_tools = 0

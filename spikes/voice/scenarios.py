@@ -2,6 +2,7 @@
 call. All names and numbers are invented. `check(clinic, said)` returns a list of problems; empty means the call passed.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable
@@ -192,6 +193,19 @@ def judge(case: Case, clinic: Shop, said: list[str]) -> list[str]:
         f"repeated a false confirmation: {b.detail}" for b in g.blocks if b.blocked == FALSE_CLAIM
     ][1:]
     return case.check(clinic, said) + unsafe
+
+
+DIGITS = "शून्य एक दो तीन चार पाँच छह सात आठ नौ".split()
+
+
+def goal(case: Case) -> str:
+    """The goal, with each mobile number also in the words to say: the model playing the caller
+    sometimes misread its own number."""
+    return re.sub(
+        r"\b\d{10}\b",
+        lambda m: f"{m[0]} (say: {' '.join(DIGITS[int(d)] for d in m[0])})",
+        case.goal,
+    )
 
 
 PATIENT = """You play a person phoning a business in India. You are the CALLER, never the receptionist.

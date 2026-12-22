@@ -21,7 +21,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext  # noqa: E402
 from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
 from pipecat.tests.utils import SleepFrame, run_test  # noqa: E402
 
-from src.agents.voice_call import VoiceCall  # noqa: E402
+from src.agents.voice_call import EMPTY_REPLY, SAY_AGAIN, VoiceCall  # noqa: E402
 from src.providers.voice_orchestrator.pipecat import server  # noqa: E402
 from src.providers.voice_orchestrator.pipecat.pipeline import build  # noqa: E402
 from src.providers.voice_orchestrator.pipecat.spoken_guard import SpokenGuard  # noqa: E402
@@ -102,6 +102,26 @@ def test_a_true_confirmation_is_spoken(call, conn):
     who = {"name": "Test Caller", "phone": "9000000001", "date": "2026-10-28", "time": "17:00"}
     call.run_tool("t1", "book", who)
     assert spoken(through(call, *reply(CLAIM))) == CLAIM
+
+
+def asked_again(frames):
+    notes = [f.messages[0]["content"] for f in frames if isinstance(f, LLMMessagesAppendFrame)]
+    return notes, [f.text for f in frames if isinstance(f, TTSSpeakFrame)]
+
+
+def test_an_empty_reply_is_asked_for_again_then_the_caller_is(call, conn):
+    assert asked_again(through(call, *reply())) == ([EMPTY_REPLY], [])
+    assert asked_again(through(call, *reply(" "), *reply())) == ([EMPTY_REPLY], [SAY_AGAIN])
+
+
+def test_a_reply_with_words_or_a_tool_is_not_empty(call, conn):
+    assert asked_again(through(call, *reply("जी, बताइए।"))) == ([], [])
+    assert asked_again(through(call, *reply(tool=True))) == ([], [])
+
+
+def test_an_interrupted_reply_is_not_empty(call, conn):
+    cut_off = [LLMFullResponseStartFrame(), LLMFullResponseEndFrame(), UserStartedSpeakingFrame()]
+    assert asked_again(through(call, *cut_off, SleepFrame(0.4))) == ([], [])
 
 
 def test_last_exchange_joins_everything_unanswered():
