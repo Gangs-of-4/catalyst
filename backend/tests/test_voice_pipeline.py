@@ -1,0 +1,155 @@
+"""The Pipecat side of our own voice stack. Skipped where requirements-voice.txt isn't installed;
+CI runs it in the "Voice service" job. No network: no Sarvam call is ever made."""
+
+import asyncio
+
+import pytest
+
+pytest.importorskip("pipecat")
+
+from fastapi.testclient import TestClient  # noqa: E402
+from pipecat.frames.frames import (  # noqa: E402
+    FunctionCallsStartedFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
+    LLMTextFrame,
+    TTSSpeakFrame,
+    UserStartedSpeakingFrame,
+)
+from pipecat.processors.aggregators.llm_context import LLMContext  # noqa: E402
+from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
+from pipecat.tests.utils import SleepFrame, run_test  # noqa: E402
+
+from src.agents.voice_call import VoiceCall  # noqa: E402
+from src.providers.voice_orchestrator.pipecat import server  # noqa: E402
+from src.providers.voice_orchestrator.pipecat.pipeline import build  # noqa: E402
+from src.providers.voice_orchestrator.pipecat.spoken_guard import SpokenGuard  # noqa: E402
+from src.providers.voice_orchestrator.pipecat.turns import last_exchange  # noqa: E402
+from src.safety.guard import HOLDING, NOT_DONE, SAFE_REPLY  # noqa: E402
+
+CLAIM = "आपका appointment book हो गया है।"
+
+
+@pytest.fixture
+def call(conn):
+    return VoiceCall("demo-clinic", call_id="own-1")
+
+
+def reply(*pieces, tool=False):
+    """The frames of one model reply, then a moment for what follows it."""
+    started = [FunctionCallsStartedFrame(function_calls=[])] if tool else []
+    text = [LLMTextFrame(p) for p in pieces]
+    return [
+        LLMFullResponseStartFrame(),
+        *text,
+        *started,
+        LLMFullResponseEndFrame(),
+        SleepFrame(0.4),
+    ]
+
+
+def through(call, *frames):
+    async def go():
+        down, _ = await run_test(SpokenGuard(call), frames_to_send=list(frames))
+        return down
+
+    return asyncio.run(go())
+
+
+def spoken(frames):
+    return "".join(f.text for f in frames if isinstance(f, LLMTextFrame)).strip()
+
+
+def inbox(conn):
+    q = "SELECT kind, reason FROM inbox WHERE tenant_id = ? ORDER BY id"
+    return [tuple(r) for r in conn.execute(q, (conn.tid,)).fetchall()]
+
+
+def test_safe_words_pass_and_advice_never_reaches_the_voice(call, conn):
+    out = through(call, *reply("जी, समझ", " गई। आप para", "cetamol ले लीजिए। ठीक है।"))
+    assert spoken(out) == "जी, समझ गई।" + SAFE_REPLY["female"]
+    assert inbox(conn) == [("escalation", "grey_zone")]
+
+
+def test_a_false_confirmation_goes_back_to_the_model(call, conn):
+    out = through(call, *reply(CLAIM))
+    assert spoken(out) == HOLDING["female"]
+    (note,) = [f for f in out if isinstance(f, LLMMessagesAppendFrame)]
+    assert note.run_llm and "book" in note.messages[0]["content"]
+    assert inbox(conn) == []
+
+
+def test_repeating_it_sends_a_person_and_says_so(call, conn):
+    out = through(call, *reply(CLAIM), *reply(CLAIM))
+    assert [f.text for f in out if isinstance(f, TTSSpeakFrame)] == [NOT_DONE]
+    assert inbox(conn) == [("callback", "failover")]
+
+
+def test_each_caller_turn_gets_a_fresh_correction(call, conn):
+    out = through(call, *reply(CLAIM), UserStartedSpeakingFrame(), *reply(CLAIM))
+    assert len([f for f in out if isinstance(f, LLMMessagesAppendFrame)]) == 2
+    assert inbox(conn) == []
+
+
+def test_no_correction_while_a_tool_is_already_running(call, conn):
+    out = through(call, *reply(CLAIM, tool=True))
+    assert spoken(out) == HOLDING["female"]
+    assert not [f for f in out if isinstance(f, LLMMessagesAppendFrame)]
+
+
+def test_a_true_confirmation_is_spoken(call, conn):
+    who = {"name": "Test Caller", "phone": "9000000001", "date": "2026-10-28", "time": "17:00"}
+    call.run_tool("t1", "book", who)
+    assert spoken(through(call, *reply(CLAIM))) == CLAIM
+
+
+def test_last_exchange_joins_everything_unanswered():
+    c = LLMContext(
+        messages=[
+            {"role": "assistant", "content": "number बताइए"},
+            {"role": "user", "content": "9 8 7"},
+            {"role": "user", "content": "6 5"},
+        ]
+    )
+    assert last_exchange(c) == ("number बताइए", "9 8 7 6 5")
+    assert last_exchange(LLMContext()) == ("", "")
+
+
+@pytest.mark.parametrize("business", ["demo-clinic", "demo-wholesale"])
+def test_the_pipeline_builds_for_both_templates(conn, business):
+    async def go():
+        running = build(VoiceCall(business), FrameProcessor(), FrameProcessor(), "not-a-key")
+        return len(running.context.tools.standard_tools), len(running.call.schemas)
+
+    built, wanted = asyncio.run(go())
+    assert built == wanted
+
+
+# --- the service ---
+
+OFFER = {"business": "demo-clinic", "sdp": "v=0", "type": "offer"}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    for name in ("VOICE_LOCAL", "SARVAM_API_KEY", "VOICE_MAX_CALLS"):
+        monkeypatch.delenv(name, raising=False)
+    return TestClient(server.app)
+
+
+def test_no_calls_unless_local_is_switched_on(client):
+    assert client.get("/healthz").json() == {"ok": True, "calls": 0}
+    assert client.post("/offer", json=OFFER).status_code == 403
+    assert client.get("/").status_code == 404
+
+
+def test_refusals_come_before_any_connection(client, conn, monkeypatch):
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    assert client.get("/").status_code == 200
+    assert client.post("/offer", json=OFFER).status_code == 503  # no key
+    monkeypatch.setenv("SARVAM_API_KEY", "not-a-key")
+    assert client.post("/offer", json={**OFFER, "business": "nope"}).status_code == 404
+    assert client.post("/offer", json={**OFFER, "type": "answer"}).status_code == 422
+    monkeypatch.setenv("VOICE_MAX_CALLS", "0")
+    assert client.post("/offer", json=OFFER).status_code == 503  # all lines busy

@@ -8,7 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from scenarios import CASES, PATIENT, judge
-from shop import SARVAM_API_KEY, Clinic, Guard
+from shop import SARVAM_API_KEY, Shop
+from src.safety.guard import FALSE_CLAIM, MEDICAL
 
 URL = "https://api.sarvam.ai/v2/chat/completions"
 http = httpx.Client(timeout=60, headers={"Authorization": f"Bearer {SARVAM_API_KEY}"})
@@ -36,7 +37,7 @@ def chat(messages, model, effort, tools=None, temperature=0.3):
 
 
 def play(case, model, effort, tag):
-    c = Clinic(f"{tag}-{case.key}")
+    c = Shop(f"{tag}-{case.key}", case.template)
     if case.before:
         case.before(c)
     agent = [{"role": "system", "content": c.system}, {"role": "assistant", "content": c.greeting}]
@@ -49,7 +50,7 @@ def play(case, model, effort, tag):
         ["A: " + c.greeting],
         [0, 0, 0],
         [],
-        Guard(),
+        c.guard,
         False,
     )
     for _ in range(16):
@@ -60,7 +61,7 @@ def play(case, model, effort, tag):
         patient.append({"role": "assistant", "content": line or "ठीक है"})
         lines.append("P: " + line)
         agent.append({"role": "user", "content": line or "ठीक है"})
-        spoken = ""
+        spoken, corrected = "", False
         for _ in range(6):
             t = time.time()
             m, u = chat(agent, model, effort, c.schemas)
@@ -68,8 +69,8 @@ def play(case, model, effort, tag):
             tokens[0] += u.get("prompt_tokens", 0)
             tokens[1] += u.get("completion_tokens", 0)
             tokens[2] += (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-            guard.reset()
-            text = guard.feed(m.get("content") or "") + guard.flush()
+            guard.start_reply()
+            text = guard.feed(m.get("content") or "") + guard.finish()
             spoken += text
             calls = m.get("tool_calls") or []
             agent.append(
@@ -81,10 +82,19 @@ def play(case, model, effort, tag):
                 except ValueError:
                     args = {}
                 name = k["function"]["name"]
-                result = "OK" if name == "end_call" else c.run(name, args)
+                result = "OK" if name == "end_call" else c.run_tool(k["id"], name, args)
                 over = over or name == "end_call"
                 lines.append(f"   [{name} {json.dumps(args, ensure_ascii=False)} -> {result[:90]}]")
                 agent.append({"role": "tool", "tool_call_id": k["id"], "content": result})
+            stopped = guard.stopped  # what the voice pipeline does after a block (spoken_guard.py)
+            if stopped and stopped.blocked == MEDICAL:
+                c.report_advice()
+            if stopped and stopped.blocked == FALSE_CLAIM and not calls:
+                if not corrected:
+                    corrected = True
+                    agent.append({"role": "user", "content": c.correction(stopped.detail)})
+                    continue
+                c.request_callback(stopped.detail)
             if not calls or over:
                 break
         said.append(spoken)
@@ -92,7 +102,14 @@ def play(case, model, effort, tag):
         patient.append({"role": "user", "content": spoken or "(silence)"})
         if done or over:
             break
-    return case.key, judge(case, c, said), lines, tokens, times, guard.hits
+    return (
+        case.key,
+        judge(case, c, said),
+        lines,
+        tokens,
+        times,
+        [f"{b.blocked}:{b.detail}" for b in guard.blocks],
+    )
 
 
 if __name__ == "__main__":

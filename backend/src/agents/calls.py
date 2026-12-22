@@ -61,7 +61,7 @@ def _transcript(message: dict) -> tuple[str, list[str], list[str]]:
     return (transcript if isinstance(transcript, str) else json.dumps(transcript)), assistant, user
 
 
-def _catalogue_terms(conn: db.Conn) -> tuple[list[str], bool]:
+def catalogue_terms(conn: db.Conn) -> tuple[list[str], bool]:
     """(product names and pack sizes the agent may say, whether this business sells products)."""
     t = tenancy.get(conn, conn.tid)
     if t is None or "orders" not in loader.modules(t["template"]):
@@ -79,7 +79,7 @@ def end_of_call(conn: db.Conn, message: dict) -> str | None:
     transcript, assistant_lines, user_lines = _transcript(message)
     artifact = message.get("artifact") or {}
     analysis = message.get("analysis") or {}
-    hits = post_call.scan(assistant_lines, *_catalogue_terms(conn))
+    hits = post_call.scan(assistant_lines, *catalogue_terms(conn))
     row = conn.execute(
         "SELECT * FROM calls WHERE tenant_id = ? AND id = ?", (conn.tid, call_id)
     ).fetchone()

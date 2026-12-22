@@ -1,6 +1,6 @@
 """Fake patients phone the agent with real speech, and every number is measured here: reply delay as
 the caller hears it, cost, what was misheard, and whether the booking came out right.
-Usage: bench.py [case ...]   (default: all twelve, four at a time)"""
+Usage: bench.py [case ...]   (default: all, four at a time)"""
 
 import array
 import asyncio
@@ -37,7 +37,6 @@ async def one_call(key: str) -> dict:
     import io
 
     import httpx
-    from agent import build, greet
     from brain import chat
     from loguru import logger
     from pipecat.frames.frames import InputAudioRawFrame, OutputAudioRawFrame
@@ -46,12 +45,13 @@ async def one_call(key: str) -> dict:
     from pipecat.transports.base_transport import TransportParams
     from pipecat.workers.runner import WorkerRunner
     from scenarios import CASES, PATIENT, judge
-    from shop import OUT, SARVAM_API_KEY, Clinic
+    from shop import OUT, SARVAM_API_KEY, Shop
+    from src.providers.voice_orchestrator.pipecat.pipeline import build
 
     logger.remove()
     logger.add(OUT / f"{key}.log", level="DEBUG", mode="w")
     case = next(c for c in CASES if c.key == key)
-    clinic = Clinic(f"voice-{key}")
+    clinic = Shop(f"voice-{key}", case.template)
     if case.before:
         case.before(clinic)
     voice = PATIENT_VOICES[[c.key for c in CASES].index(key) % len(PATIENT_VOICES)]
@@ -88,7 +88,8 @@ async def one_call(key: str) -> dict:
 
     ear = Ear(TransportParams(audio_in_enabled=True, audio_in_sample_rate=RATE_IN))
     mouth = Mouth(TransportParams(audio_out_enabled=True, audio_out_sample_rate=RATE_OUT))
-    worker, stats, context = build(ear, mouth, clinic)
+    call = build(clinic, ear, mouth, SARVAM_API_KEY)
+    worker, stats, context = call.worker, call.usage, call.context
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     running = asyncio.create_task(runner.run())
@@ -161,7 +162,7 @@ async def one_call(key: str) -> dict:
 
     began = time.monotonic()
     mic = asyncio.create_task(microphone())
-    await greet(worker, clinic)
+    await call.greet()
     problems, delays, gaps, lines = [], [], [], ["A: " + clinic.greeting]
     if not await agent_done(began):
         problems.append("the greeting never played")
@@ -176,7 +177,7 @@ async def one_call(key: str) -> dict:
         m, _u = await asyncio.to_thread(chat, patient, "sarvam-105b", "none", None, 0.5)
         line = (m.get("content") or "").strip()
         bye, line = "[END]" in line, line.replace("[END]", "").strip() or "ठीक है, धन्यवाद"
-        heard_before, ctx_before = len(stats.heard), len(context.messages)
+        ctx_before = len(context.messages)
         speech = await voice_of(line)
         began_line = time.monotonic()
         say.put_nowait(speech)
@@ -198,7 +199,12 @@ async def one_call(key: str) -> dict:
             and x.get("role") == "assistant"
             and isinstance(x.get("content"), str)
         )
-        lines += [f"P: {line}", f"   (heard: {' '.join(stats.heard[heard_before:])})"]
+        heard = " ".join(
+            x["content"]
+            for x in context.messages[ctx_before:]
+            if isinstance(x, dict) and x.get("role") == "user" and isinstance(x.get("content"), str)
+        )
+        lines += [f"P: {line}", f"   (heard: {heard})"]
         lines += [
             f"   [{n} {json.dumps(a, ensure_ascii=False)} -> {r[:90]}]"
             for n, a, r in clinic.log[seen_tools:]
@@ -240,9 +246,9 @@ async def one_call(key: str) -> dict:
         "gaps": gaps,
         "minutes": minutes,
         "cost": stats.cost(minutes),
-        "ttfb": stats.ttfb,
+        "ttfb": stats.first_byte,
         "tool_s": stats.tool_seconds,
-        "guard": stats.guard_hits,
+        "guard": [f"{b.blocked}:{b.detail}" for b in clinic.guard.blocks],
         "lines": lines,
     }
 
