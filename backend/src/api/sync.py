@@ -1,5 +1,7 @@
 """Push changed business settings to that business's voice agent, so it never quotes stale facts."""
 
+from concurrent.futures import ThreadPoolExecutor, wait
+
 from ..agents import prompt
 from ..core import db, tenancy
 from ..core.config import env
@@ -71,6 +73,9 @@ def _legacy_sync(conn: db.Conn) -> str:
     except vapi.VapiError as e:
         log.warning("vapi: sync failed")
         return f"Saved, but updating the agent failed: {e}"
+    except RuntimeError as e:  # serverless: a value it would write to .env is missing (names only)
+        log.warning("vapi: sync failed (%s)", e)
+        return f"Saved, but updating the agent failed: {e}"
     except Exception as e:  # never a 500 after the settings are already saved
         log.warning("vapi: sync failed (%s)", type(e).__name__)
         return MESSAGES["failed"]
@@ -105,17 +110,36 @@ def _sync_demo_agents() -> dict[str, str]:
     return {template: sync_tenant_agent(tid) for template, tid in todo.items()}
 
 
-def sync_all_agents() -> dict[str, str]:
-    """Re-sync every business's assistant, so each one's server URL follows PUBLIC_URL after a move to
-    a new host (issue #71). Returns {business id: the settings-page message}. Never raises."""
-    conn = db.connect_unchecked()
+SYNC_ALL_WORKERS = 6
+SYNC_ALL_BUDGET_S = 40.0  # stays under the host's 60 s request limit (backend/vercel.json)
+
+
+def sync_all_agents(only: list[str] | None = None) -> dict:
+    """Re-sync every business's assistant (or just `only`), so each one's server URL follows
+    PUBLIC_URL after a move to a new host (issue #71). Several at once, and it stops waiting after
+    SYNC_ALL_BUDGET_S so the request always answers: `not_done` lists the businesses still to do
+    (send them again as `only`). Returns {agents: {id: message}, not_done: [ids]}. Never raises."""
     try:
-        ids = [
-            r["id"] for r in conn.execute("SELECT id FROM tenants ORDER BY created_at").fetchall()
-        ]
-    finally:
-        conn.close()
-    return {tid: sync_agent(tid) for tid in ids}
+        conn = db.connect_unchecked()
+        try:
+            rows = conn.execute("SELECT id FROM tenants ORDER BY created_at").fetchall()
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning("vapi: sync-all lookup failed (%s)", type(e).__name__)
+        return {"agents": {}, "not_done": [], "error": "The database didn't answer. Try again."}
+    ids = [r["id"] for r in rows]
+    if only is not None:
+        wanted = set(only)
+        ids = [i for i in ids if i in wanted]
+    pool = ThreadPoolExecutor(max_workers=SYNC_ALL_WORKERS)
+    futures = {pool.submit(sync_agent, tid): tid for tid in ids}
+    done, pending = wait(futures, timeout=SYNC_ALL_BUDGET_S)
+    pool.shutdown(wait=False, cancel_futures=True)
+    return {
+        "agents": {futures[f]: f.result() for f in done},
+        "not_done": [futures[f] for f in pending],
+    }
 
 
 def sync_tenant_agent(tid: str) -> str:

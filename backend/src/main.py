@@ -34,6 +34,9 @@ from .core.log import log
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if on_serverless() and not env("DATABASE_URL"):
+        # The local SQLite file can't work there: read-only disk, gone after each request.
+        raise RuntimeError("DATABASE_URL must be set on Vercel (the Neon pooled URL).")
     accounts.ensure_session_secret()
     conn = db.connect()
     seed.ensure(conn)

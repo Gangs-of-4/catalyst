@@ -63,8 +63,10 @@ jobs:
           url="$(npx --yes vercel@65.1.0 deploy --prebuilt --prod --token="$VERCEL_TOKEN")"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
-      - name: Check the deployment answers
-        run: curl --fail --silent --max-time 60 "${{ steps.deploy.outputs.url }}/healthz"
+      # The production domain, not the deployment's own URL: with Vercel Deployment Protection
+      # those need a Vercel login and would answer 401 even when the deploy worked.
+      - name: Check production answers
+        run: curl --fail --silent --show-error --max-time 60 https://catalyst-api-one.vercel.app/healthz
 
       - name: Record deployed commit
         run: |
