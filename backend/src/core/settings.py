@@ -5,6 +5,15 @@ import re
 
 from . import db, tenancy
 
+# Which voice stack runs this business's calls (ADR-0040, issue #85). Only our team changes it,
+# through the admin API; owner settings saves leave it alone. Missing or unknown means Vapi.
+VOICE_STACKS = ("vapi", "own")
+
+
+def voice_stack(s: dict) -> str:
+    value = s.get("voice_stack")
+    return value if value in VOICE_STACKS else "vapi"
+
 
 def load(conn: db.Conn) -> dict:
     return tenancy.load_settings(conn)

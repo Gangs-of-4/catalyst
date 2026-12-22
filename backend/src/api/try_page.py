@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 
-from ..core import config, db, tenancy
+from ..core import call_token, config, db, tenancy
 from ..core import settings as cs
 from ..core.config import env
 from ..orders import service as orders
@@ -41,18 +41,29 @@ def get_public_conn(public_id: str) -> Iterator[db.Conn]:
         conn.close()
 
 
-def voice(conn: db.Conn, t: db.Row) -> dict | None:
-    """What the browser needs to start a web call to this business's assistant, or None.
+def voice_service_url() -> str:
+    """Our own voice service's base URL (ADR-0040), or "" when it isn't set up."""
+    return env("VOICE_SERVICE_URL").rstrip("/")
 
-    The assistant is the business's own (its row); for the demo clinic only, while its row has none,
-    the original one in .env (contracts.md §1.10)."""
+
+def voice(conn: db.Conn, t: db.Row) -> dict | None:
+    """What the browser needs to start a web call to this business, or None if it can't.
+
+    `stack` says which voice stack runs the call (`voice_stack` in the settings, issue #85).
+    - `vapi`: the assistant is the business's own (its row); for the demo clinic only, while its
+      row has none, the original one in .env (contracts.md §1.10).
+    - `own`: our voice service. The URL and the call token come from `/start`, after the caps."""
+    if cs.voice_stack(cs.load(conn)) == "own":
+        if not (voice_service_url() and call_token.configured()):
+            return None
+        return {"stack": "own"}
     public_key = env("VAPI_PUBLIC_KEY")
     assistant = t["vapi_assistant_id"] or (
         env("VAPI_ASSISTANT_ID") if uses_env_assistant(conn, t) else ""
     )
     if not (public_key and assistant):
         return None
-    return {"public_key": public_key, "assistant_id": assistant}
+    return {"stack": "vapi", "public_key": public_key, "assistant_id": assistant}
 
 
 @router.get("/api/try/{public_id}")
@@ -96,9 +107,10 @@ def _calls_today(conn: db.Conn, tenant_id: str | None) -> int:
 def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
     """The call-cap check before the browser starts a web call (contracts.md §1.10). Counts the call
     when it allows it. There is no Vapi budget, so the caps are what keep the demo minutes in check.
-    """
+    On the `own` stack it also returns the voice service URL and a signed call token (§6.3)."""
     t = tenancy.get(conn, conn.tid)
-    if voice(conn, t) is None:
+    stack = voice(conn, t)
+    if stack is None:
         raise ApiError(
             503, "VOICE_NOT_CONFIGURED", "This business's voice agent isn't switched on yet."
         )
@@ -120,7 +132,16 @@ def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
             "INSERT INTO events (tenant_id, type, created_at) VALUES (?, ?, ?)",
             (conn.tid, CALL_EVENT, db.stamp()),
         )
-    return {"max_call_seconds": vapi.max_call_seconds()}
+    max_seconds = vapi.max_call_seconds()
+    if stack["stack"] != "own":
+        return {"stack": "vapi", "max_call_seconds": max_seconds}
+    token, _ = call_token.issue(conn.tid, t["public_id"], max_seconds)
+    return {
+        "stack": "own",
+        "max_call_seconds": max_seconds,
+        "url": voice_service_url(),
+        "token": token,
+    }
 
 
 @router.get("/api/try/{public_id}/board")
