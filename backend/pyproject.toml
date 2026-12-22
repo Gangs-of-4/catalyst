@@ -1,4 +1,23 @@
-# Tool settings only: the backend is not packaged. Dependencies live in requirements*.txt.
+# The backend is not packaged as a library. CI and local setup install from requirements*.txt.
+#
+# The [project] table is here only for Vercel (issue #71). The Vercel Python builder reads a
+# pyproject.toml before requirements.txt. Without dependencies listed here, it deployed the app
+# with no FastAPI. Keep `dependencies` equal to requirements.txt:
+# tests/test_dependencies.py fails if they differ.
+
+[project]
+name = "catalyst-backend"
+version = "0.0.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.162.0",
+    "uvicorn==0.54.0",
+    "httpx==0.28.1",
+    "python-dotenv==1.2.4",
+    "pyyaml==6.0.3",
+    "pytest==9.1.1",
+    "psycopg[binary]==3.2.9",
+]
 
 [tool.black]
 line-length = 100
