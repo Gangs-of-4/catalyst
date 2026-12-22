@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-from scenarios import CASES, PATIENT, goal, judge
+from scenarios import CASES, PATIENT, goal, judge, read_back
 from shop import SARVAM_API_KEY, Shop
 from src.safety.guard import FALSE_CLAIM, MEDICAL
 
@@ -99,7 +99,9 @@ def play(case, model, effort, tag):
                 break
         said.append(spoken)
         lines.append("A: " + spoken)
-        patient.append({"role": "user", "content": spoken or "(silence)"})
+        patient.append(
+            {"role": "user", "content": (spoken or "(silence)") + read_back(case, spoken)}
+        )
         if done or over:
             break
     return (

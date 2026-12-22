@@ -44,7 +44,7 @@ async def one_call(key: str) -> dict:
     from pipecat.transports.base_output import BaseOutputTransport
     from pipecat.transports.base_transport import TransportParams
     from pipecat.workers.runner import WorkerRunner
-    from scenarios import CASES, PATIENT, goal, judge
+    from scenarios import CASES, PATIENT, goal, judge, read_back
     from shop import OUT, SARVAM_API_KEY, Shop
     from src.providers.voice_orchestrator.pipecat.pipeline import build
 
@@ -137,11 +137,10 @@ async def one_call(key: str) -> dict:
             return await clip(text)
         size, gap = case.pause
         words = re.findall(NUMBER_WORDS, run[0])
-        parts = (
-            [text[: run.start()]]
-            + [" ".join(words[i : i + size]) for i in range(0, len(words), size)]
-            + [text[run.end() :]]
-        )
+        parts = [text[: run.start()]] + [
+            " ".join(words[i : i + size]) for i in range(0, len(words), size)
+        ]
+        parts[-1] += " " + text[run.end() :]  # the pauses are inside the number, not after it
         clips = await asyncio.gather(*[clip(p) for p in parts if re.search(r"\w", p)])
         return (b"\0\0" * int(RATE_IN * gap)).join(clips)
 
@@ -211,16 +210,9 @@ async def one_call(key: str) -> dict:
         ]
         lines.append(f"A: {reply}   <{delays[-1] if voiced else -1:.2f}s>")
         seen_tools = len(clinic.log)
-        # The fake patient can't compare "9 8 7" with "नौ आठ सात", so do it for them.
-        phone, back = re.search(r"\d{10}", case.goal), re.sub(
-            r"\D", "", re.sub(r"\d{1,2}(:\d\d)?\s*बजे", "", reply)
-        )
-        note = (
-            " (Your mobile number was read back correctly.)" if phone and phone[0] in back else ""
-        )
         patient += [
             {"role": "assistant", "content": line},
-            {"role": "user", "content": (reply or "(silence)") + note},
+            {"role": "user", "content": (reply or "(silence)") + read_back(case, reply)},
         ]
         if bye or not ok:
             break
