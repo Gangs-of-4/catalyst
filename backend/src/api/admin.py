@@ -96,11 +96,16 @@ def admin_login(body: AdminLoginIn, request: Request, response: Response) -> dic
     return {"ok": True}
 
 
+class SyncAgentsIn(BaseModel):
+    only: list[str] | None = Field(default=None, max_length=500)
+
+
 @router.post("/sync-agents", dependencies=[Depends(require_admin)])
-def sync_agents() -> dict:
+def sync_agents(body: SyncAgentsIn | None = None) -> dict:
     """Push every business's prompt, voice and webhook URL to Vapi. Run once after a deploy that
-    changes PUBLIC_URL; serverless hosts don't sync at startup (issue #71)."""
-    return {"agents": sync.sync_all_agents()}
+    changes PUBLIC_URL; serverless hosts don't sync at startup (issue #71). If `not_done` isn't
+    empty, send those ids back as `only`."""
+    return sync.sync_all_agents(body.only if body else None)
 
 
 @router.get("/businesses", dependencies=[Depends(require_admin)])
