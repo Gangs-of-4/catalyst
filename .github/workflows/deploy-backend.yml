@@ -46,6 +46,15 @@ jobs:
         with:
           node-version: "24"
 
+      # `vercel build` runs here on the runner, and its Python builder needs Python and uv on PATH.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
       # The project's root directory is backend/, so only that folder is deployed. The agent
       # templates live at the repo root: copy them in (src/core/config.py looks there).
       - name: Copy the templates into backend/
