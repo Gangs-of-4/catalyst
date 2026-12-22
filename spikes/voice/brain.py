@@ -25,7 +25,7 @@ def chat(messages, model, effort, tools=None, temperature=0.3):
     }
     if tools:
         body["tools"] = [{"type": "function", "function": f} for f in tools]
-    for wait in (2, 5, 10, None):
+    for wait in (2, 5, 15, 30, 30, None):  # 60 requests a minute are shared by every caller
         r = http.post(URL, json=body)
         if r.status_code in (429, 500, 502, 503) and wait:
             time.sleep(wait)
@@ -137,7 +137,7 @@ if __name__ == "__main__":
             return [key, ["CRASH " + r.stderr[-300:]], [], [0, 0, 0], [], []]
 
     jobs = [(c.key, n) for n in range(int(sys.argv[3]) if len(sys.argv) > 3 else 1) for c in CASES]
-    with ThreadPoolExecutor(5) as pool:
+    with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(one, jobs))
     for key, bad, lines, tok, times, hits in results:
         print(

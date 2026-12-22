@@ -144,6 +144,14 @@ def test_no_calls_unless_local_is_switched_on(client):
     assert client.get("/").status_code == 404
 
 
+def test_local_calls_never_touch_a_live_database(client, monkeypatch):
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    monkeypatch.setenv("SARVAM_API_KEY", "not-a-key")
+    monkeypatch.setattr(server.db, "dialect", lambda: "postgres")
+    r = client.post("/offer", json=OFFER)
+    assert r.status_code == 503 and "SQLite" in r.json()["detail"]
+
+
 def test_refusals_come_before_any_connection(client, conn, monkeypatch):
     monkeypatch.setenv("VOICE_LOCAL", "1")
     assert client.get("/").status_code == 200

@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from ....agents.prompt import NoPrompt
 from ....agents.voice_call import UnknownBusiness, VoiceCall
+from ....core import db
 from ....core.config import env
 from ....core.log import log
 from .pipeline import RATE_IN, RATE_OUT, build
@@ -78,6 +79,8 @@ async def page():
 async def offer(body: Offer) -> dict:
     if not _local():
         raise HTTPException(403, "Calls need a call token, which isn't built yet.")
+    if db.dialect() != "sqlite":  # a test call must never book in the live clinic
+        raise HTTPException(503, "VOICE_LOCAL works only with the local SQLite database.")
     key = env("SARVAM_API_KEY")
     if not key:
         raise HTTPException(503, "SARVAM_API_KEY is not set.")
