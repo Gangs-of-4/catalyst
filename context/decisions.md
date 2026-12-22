@@ -568,7 +568,7 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 ### ADR-0040: Target voice stack — self-hosted Pipecat + Sarvam in India
 
 - **Date:** 2026-11-10
-- **Status:** Accepted, 2026-12-22. The whole team agreed to remove the Vapi dependency; the review of PR #79 is the written approval. Vapi keeps running until the switch (task V8 in `context/voice-stack.md`).
+- **Status:** Accepted, 2026-12-22. The whole team agreed to remove the Vapi dependency; approval of PR #79 by all four members is the written record, and it merges only after that. Vapi keeps running until the switch (task V8 in `context/voice-stack.md`).
 - **Cost implication:** Deferred paid. Measured on a prototype: Sarvam costs about ₹1.29 per minute, against ₹6.54 on Vapi (3 live calls, at ₹90 per dollar, VERIFY). The server, phone line and GST are extra.
 - **Changes:** supersedes ADR-0008 (Kokoro + Piper) and ADR-0021 (self-hosted faster-whisper + Piper) for calls. ADR-0029 (Vapi) becomes the interim stack. Builds on ADR-0004 (Pipecat).
 
@@ -651,7 +651,7 @@ Not yet decided. Do not resolve these in code; keep the relevant part behind an 
 |---|---|---|
 | D1 | Voice stack for the pilot | Decided 2026-10-27 by the team lead: Vapi (ADR-0029). Decided 2026-12-22 by the team: replace it with Pipecat + Sarvam (ADR-0040). |
 | D2 | Real phone number for the pilot | → ADR-0030 (Proposed). Provider decided by spike S1. |
-| D3 | Hosting | Phase 2 backend → ADR-0039 (Proposed): Render + Neon, Singapore. The questions below still apply to the pilot host. If D1 goes managed, the VM no longer runs speech models — re-check the RAM budget. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
+| D3 | Hosting | **Today:** the backend runs on Vercel, Singapore (`sin1`), with Neon; Render is kept only as a rollback. ADR-0039 (Proposed) still says Render: a Proposed ADR for the move to Vercel is due as step 7 of issue #71. **Open:** the always-on host for the voice service (ADR-0040, `context/voice-stack.md` §7), and the pilot host. Speech runs at Sarvam, not on our server, so the old RAM budget no longer applies. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
 | D4 | Pricing vs cost | Pricing hypothesis: ₹3,000 for up to 500 minutes. Our earlier estimate put effective AI call cost at roughly ₹6–9/min; if that holds, a fully used Starter plan costs more to serve than it earns. Measure real per-minute cost during the pilot, before Gate 1. |
 | D5 | WhatsApp Business setup | Reminders, alerts and summaries need the WhatsApp Business Platform, approved utility templates and per-message charges (VERIFY current pricing — the change listed for Oct 2026 in `open-source.md` needs re-checking). Repeating urgent alerts and reminders outside a 24-hour window are paid template messages. Business verification can take time — start early. |
 | D6 | Work-area owners | Areas A–D in `context/team.md`. Owners TBD. |

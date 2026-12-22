@@ -129,14 +129,29 @@ One task, one PR. Owners are open: write your name in the table when you take on
 |---|---|---|---|---|
 | **V0** | **Decide.** Done, 22 Dec 2026 | ADR-0040 is Accepted | — | Team |
 | **V1** | **Publish the prototype** in `spikes/voice/`: the agent, the fake-patient test and the browser page. It runs on a local SQLite file only | A teammate runs it from its README with their own key | — | Voice-track owner |
-| **V2** | **Safety guard** `safety/guard.py`. Start from `post_call.scan`. A blocked sentence becomes the safe line and an `escalate` with `grey_zone`. Write 50+ scripted cases | Suite is 100% in CI; no unsafe sentence passes | — | |
+| **V2** | **Safety guard** `safety/guard.py`. Start from `post_call.scan`. A blocked sentence becomes the safe line and an `escalate` with `grey_zone`. Also block **false confirmations** (see below). Write 50+ scripted safety cases, plus cases for false confirmations | Both suites are 100% in CI; no unsafe sentence and no false confirmation passes | — | |
 | **V3** | **Move the pipeline** into `providers/voice_orchestrator/pipecat/`, with the rules in `agents/listening.py`. Add `requirements-voice.txt` | Boundary check passes; Vercel's install is unchanged; both templates talk locally | V0, V1 | |
 | **V4** | **Save calls from our stack.** Split `calls.end_of_call`; keep `tool_calls` idempotent; run `ctx.defer` | A local call shows its transcript, outcome and safety flag on the desk; an emergency raises its alert; Vapi tests still pass | V3 | |
 | **V5** | **Server.** Pick a host (§7), run the voice service with HTTPS, a health check and automatic restart. Deploy from GitHub Actions after CI, like the backend | A call works over mobile data, not only Wi-Fi; a merge deploys it | V3 | |
 | **V6** | **Connect the web app.** Call token, `voice_stack` setting, and the second stack inside `lib/voice.ts` | The demo clinic can switch between stacks with one setting; caps still hold | V4, V5 | |
 | **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi while we still have it | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | |
-| **V8** | **Prove it, then switch.** Fake-patient suite, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | |
+| **V8** | **Prove it, then switch.** Pass the gate below, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | |
 | **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | |
+
+**False confirmations (part of V2).** The model can say "booking ho gayi" without calling `book`, and then the patient comes for a slot that doesn't exist. So the guard also needs to know what the tools did in this call.
+
+- A sentence that says something was booked, moved, cancelled, ordered or passed to staff may be spoken only if the matching tool **succeeded** in this call. A tool that was called but returned an error doesn't count.
+- If it didn't succeed, don't speak the sentence. Say a short holding line and make the model call the tool. If that fails too, say so honestly and call `create_callback`. This is not a medical `grey_zone` escalation.
+- Don't block a true sentence: reading back an older booking that `find_booking` returned, or asking "book kar doon?".
+- This changes the guard's input in `contracts.md` §2 from the reply alone to the reply plus the call's tool results. The V2 PR updates the contract and says so.
+
+**The gate for V8.** The switch changes the agent's brain (GPT-4.1 mini to `sarvam-105b`), not only its voice. Twelve test calls are not enough for that. Before any business moves, all three must be measured on `sarvam-105b` with the settings in §5:
+
+1. The full fake-patient suite passes.
+2. The V2 safety and false-confirmation cases pass at 100%.
+3. The **tool-call success rate** is measured: of the turns that needed a tool, how many called the right one with the right details. Run the same turns on GPT-4.1 mini to compare. The team agrees the pass mark before the run (open).
+
+If it fails, change only the language model and keep Sarvam for speech.
 
 **Start with V1 and V2.** They don't depend on each other, and V2 also helps the Vapi route, which needs the same guard.
 
@@ -146,7 +161,7 @@ One task, one PR. Owners are open: write your name in the table when you take on
 
 Don't settle these in code. Write a Proposed ADR or ask the team.
 
-- **Host.** It must be always on, and must allow UDP for WebRTC. Azure for Students gives $100 with no card, but it is a student offer and we don't know yet that it covers an India region (VERIFY). Google Cloud and Oracle need a card. How many calls one server can hold is not measured.
+- **Host.** It must be always on, and must allow UDP for WebRTC. The live host must be on the team's Catalyst account (issue #69). Azure for Students gives $100 for 12 months with no card, but it is one subscription per student and can't be transferred, so use it **for testing V5 only**. Whether it allows commercial use, and an India region, is not confirmed (VERIFY). Google Cloud and Oracle need a card. How many calls one server can hold is not measured.
 - **TURN server.** Many mobile networks block direct WebRTC. Without TURN those calls connect with no sound. V5 must choose one.
 - **Where the audio goes.** Sarvam is an Indian company, but where it processes and stores our data is not confirmed (VERIFY; ADR-0029, D3). **Sarvam keeps data forever until the workspace owner sets a retention period** (Settings → Workspace → Data policy). Set it before any partner uses this.
 - **Whose account.** The prototype used a member's own key. Live use needs a key on the team's account (issue #69).
@@ -157,7 +172,7 @@ Don't settle these in code. Write a Proposed ADR or ask the team.
 
 ## 8. How this fits the other plans
 
-- **PR #70 (pilot-ready week)** tunes the agent on Vapi. A1 (test calls), A5 (prompt), B1 (safety suite) and C-3 (failover) help both stacks. A3, A4 and A6 tune Vapi's own voice, turn taking and transcriber, so that work is lost when we switch. The plan in #70 will be changed later to match. B2 there is a guard for Vapi's custom-LLM route; build the check itself in `safety/guard.py` so both stacks share it.
+- **PR #70 (pilot-ready week)** tunes the agent on Vapi. A1 (test calls), A5 (prompt), B1 (safety suite) and C-3 (failover) help both stacks. A3, A4 and A6 tune Vapi's own voice, turn taking and transcriber, so that work is lost when we switch. Its author will update #70 to match. Whichever PR merges second must check that `CLAUDE.md` gives agents one instruction, not two. B2 there is a guard for Vapi's custom-LLM route; build the check itself in `safety/guard.py` so both stacks share it.
 - **Issue #71, Part B** puts Sarvam's voice inside Vapi. This design replaces it.
 - **ADR-0029** (Vapi) is the interim stack. It becomes Superseded when V8 is done.
 
