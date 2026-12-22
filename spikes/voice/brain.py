@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-from scenarios import CASES, PATIENT, judge
+from scenarios import CASES, PATIENT, goal, judge
 from shop import SARVAM_API_KEY, Shop
 from src.safety.guard import FALSE_CLAIM, MEDICAL
 
@@ -42,7 +42,7 @@ def play(case, model, effort, tag):
         case.before(c)
     agent = [{"role": "system", "content": c.system}, {"role": "assistant", "content": c.greeting}]
     patient = [
-        {"role": "system", "content": PATIENT.format(goal=case.goal)},
+        {"role": "system", "content": PATIENT.format(goal=goal(case))},
         {"role": "user", "content": c.greeting},
     ]
     said, lines, tokens, times, guard, over = (

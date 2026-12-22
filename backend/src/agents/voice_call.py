@@ -24,6 +24,14 @@ END_CALL = {
 }
 
 
+# Sarvam sometimes returns a reply with neither words nor a tool (seen once in 14 test calls).
+EMPTY_REPLY = (
+    "[System check, not the caller. Your last reply was empty and the caller heard nothing."
+    " Answer the caller now, or call the tool you meant to call.]"
+)
+SAY_AGAIN = "माफ़ कीजिए, ज़रा एक बार फिर से बोलिए।"
+
+
 class UnknownBusiness(LookupError):
     """No business has that public id."""
 
