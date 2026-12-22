@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from .. import accounts, analytics
 from ..core import db, tenancy
+from . import sync
 from .deps import cookie_secure, require_csrf_header
 from .errors import ApiError
 from .feedback import TYPES
@@ -93,6 +94,13 @@ def admin_login(body: AdminLoginIn, request: Request, response: Response) -> dic
         path="/",
     )
     return {"ok": True}
+
+
+@router.post("/sync-agents", dependencies=[Depends(require_admin)])
+def sync_agents() -> dict:
+    """Push every business's prompt, voice and webhook URL to Vapi. Run once after a deploy that
+    changes PUBLIC_URL; serverless hosts don't sync at startup (issue #71)."""
+    return {"agents": sync.sync_all_agents()}
 
 
 @router.get("/businesses", dependencies=[Depends(require_admin)])

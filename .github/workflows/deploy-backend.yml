@@ -1,0 +1,75 @@
+# Deploy backend/ to the Vercel project catalyst-api (issue #71).
+# Same gate as deploy-frontend.yml: runs only after CI succeeds on a push to main, and deploys
+# exactly the commit CI tested. Any member's merge deploys; nothing depends on one person's account.
+# Manual runs (workflow_dispatch) are allowed from main as an escape hatch.
+name: Deploy backend (Vercel)
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: vercel-backend-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build and deploy the backend to Vercel production
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push')
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment:
+      name: backend-production
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_API_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Checkout the tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # The project's root directory is backend/, so only that folder is deployed. The agent
+      # templates live at the repo root: copy them in (src/core/config.py looks there).
+      - name: Copy the templates into backend/
+        run: cp -r verticals backend/verticals
+
+      - name: Pull Vercel production settings and env vars
+        run: npx --yes vercel@65.1.0 pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build
+        run: npx --yes vercel@65.1.0 build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy prebuilt output to production
+        id: deploy
+        run: |
+          url="$(npx --yes vercel@65.1.0 deploy --prebuilt --prod --token="$VERCEL_TOKEN")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Check the deployment answers
+        run: curl --fail --silent --max-time 60 "${{ steps.deploy.outputs.url }}/healthz"
+
+      - name: Record deployed commit
+        run: |
+          {
+            echo "### Vercel backend deployment"
+            echo "- Commit: \`$DEPLOY_SHA\`"
+            echo "- URL: ${{ steps.deploy.outputs.url }}"
+          } >> "$GITHUB_STEP_SUMMARY"
