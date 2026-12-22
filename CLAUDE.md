@@ -2,7 +2,7 @@
 
 Entry point for any agent working in this repo. Read this, then `context/mvp.md`, before planning work.
 
-**Current focus (23–29 Dec 2026): pilot-ready in one week.** Also read `context/pilot-ready-plan.md`. It lists the tracks (A natural conversation, B safety, C escalation and reminders, D reliability and setup, E outside work), the day-by-day plan, the cut order and the decisions needed. Top priority: the agent sounds robotic, so fix that first (Track A).
+**Current focus (23–29 Dec 2026): pilot-ready in one week.** Also read `context/pilot-ready-plan.md`. It lists the tracks (A natural conversation, B safety, C escalation and reminders, D reliability and setup, E outside work), the day-by-day plan, the cut order and the decisions needed. Top priority: the agent sounds robotic (Track A). The fix for the voice itself is our own stack (ADR-0040, `context/voice-stack.md`), not tuning Vapi. On Vapi, only the shared prompt and the stall get work.
 
 **Phase 2 (program deliverable, 15 Nov 2026) is closed.** `context/phase2-plan.md` is now history: read it only for how the multi-business build was designed. Its milestones (M0–M12) are separate from the roadmap's M0–M5.
 
