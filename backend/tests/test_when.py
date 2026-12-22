@@ -2,7 +2,13 @@ from datetime import date
 
 import pytest
 
-from src.booking.when import parse_date, parse_time, spoken_date, spoken_time
+from src.booking.when import (
+    parse_date,
+    parse_part_of_day,
+    parse_time,
+    spoken_date,
+    spoken_time,
+)
 
 TODAY = date(2026, 10, 27)  # Tuesday
 
@@ -89,3 +95,24 @@ def test_spoken_format():
     assert spoken_time("17:30") == "5:30 PM"
     assert spoken_time("10:00") == "10 AM"
     assert spoken_time("12:00") == "12 PM"
+
+
+@pytest.mark.parametrize(
+    "text, name",
+    [
+        ("shaam", "evening"),
+        ("kal shaam ko", "evening"),
+        ("शाम", "evening"),
+        ("subah", "morning"),
+        ("दोपहर", "afternoon"),
+        ("raat", "night"),
+    ],
+)
+def test_part_of_day_without_an_hour(text, name):
+    assert parse_part_of_day(text)[0] == name
+    assert parse_time(text) is None  # never an exact time: booking must still ask for one
+
+
+@pytest.mark.parametrize("text", [None, "", "kal", "jaldi"])
+def test_no_part_of_day(text):
+    assert parse_part_of_day(text) is None

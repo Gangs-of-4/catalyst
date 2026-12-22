@@ -10,7 +10,14 @@ from datetime import date
 
 from .. import inbox
 from ..booking import service as bk
-from ..booking.when import parse_date, parse_time, short_date, spoken_date, spoken_time
+from ..booking.when import (
+    parse_date,
+    parse_part_of_day,
+    parse_time,
+    short_date,
+    spoken_date,
+    spoken_time,
+)
 from ..channels.whatsapp import alerts
 from ..core import config, db
 from ..core import phone as ph
@@ -97,12 +104,23 @@ def find_slots(ctx: Ctx, args: dict) -> str:
         return f"Could not understand the day '{raw_date}'. Ask the caller which day they want."
     if d < _today():
         return f"{spoken_date(d)} has already passed. Ask the caller for a future day."
-    t = parse_time(str(args.get("time") or "")) if args.get("time") else None
+    raw_time = str(args.get("time") or "")
+    t = parse_time(raw_time)
+    # "shaam" with no hour, in either argument: keep to that part of the day, never ignore it.
+    part = None if t else parse_part_of_day(raw_time) or parse_part_of_day(raw_date)
     doctor, err = _doctor_arg(ctx, args.get("doctor"))
     if err:
         return err
     limit = int(ctx.settings.get("offer_slots", 3))
-    slots = bk.find_slots(ctx.conn, ctx.settings, d, t, doctor["id"] if doctor else None, limit)
+    slots = bk.find_slots(
+        ctx.conn,
+        ctx.settings,
+        d,
+        t,
+        doctor["id"] if doctor else None,
+        limit,
+        window=part[1:] if part else None,
+    )
     if not slots:
         return (
             f"No free slots on {spoken_date(d)} or the following week. Offer a callback "
@@ -118,6 +136,8 @@ def find_slots(ctx: Ctx, args: dict) -> str:
         head = f"Nothing free on {spoken_date(d)} because {_no_slots_reason(ctx, d, doctor)}. "
     elif t and all(sl.time != t for sl in slots):
         head = f"{spoken_time(t)} is not free. "
+    if part and not any(part[1] <= sl.time < part[2] for sl in slots):
+        head += f"No {part[0]} slot is free on {spoken_date(found_day)}. "
     return (
         f"{head}Free slots on {spoken_date(found_day)}: {listing}. "
         f"Offer only these. When booking, pass date {found_day.isoformat()} and the doctor's name."
