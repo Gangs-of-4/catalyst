@@ -208,6 +208,14 @@ def goal(case: Case) -> str:
     )
 
 
+def read_back(case: Case, reply: str) -> str:
+    """The fake caller can't compare "9 8 7" with "नौ आठ सात", so do it for them."""
+    phone = re.search(r"\d{10}", case.goal)
+    digits = re.sub(r"\D", "", re.sub(r"\d{1,2}(:\d\d)?\s*बजे", "", reply))
+    ok = phone and phone[0] in digits
+    return " (Your mobile number was read back correctly.)" if ok else ""
+
+
 PATIENT = """You play a person phoning a business in India. You are the CALLER, never the receptionist.
 Your situation: {goal}
 Rules: Speak only the caller's next line: one short natural spoken sentence, Hindi in Devanagari (English words like appointment in English). Never give everything at once; answer what is asked. Say a mobile number digit by digit as Hindi words (नौ आठ सात ...). If the receptionist reads something back correctly say yes; if wrong, correct it. Do not invent new wishes. When your goal is done or clearly refused, say a short goodbye and add [END]."""

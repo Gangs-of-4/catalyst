@@ -1,6 +1,7 @@
 """One row per call: flags raised by tools, outcome and report from the end-of-call message (C10)."""
 
 import json
+import re
 
 from .. import analytics
 from ..core import db, tenancy
@@ -61,13 +62,20 @@ def _transcript(message: dict) -> tuple[str, list[str], list[str]]:
     return (transcript if isinstance(transcript, str) else json.dumps(transcript)), assistant, user
 
 
+_UP_TO_STRENGTH = re.compile(r"[^\W\d].*?\d\s*(mg|ml|mcg)\b(?=.*\w)", re.IGNORECASE)
+
+
 def catalogue_terms(conn: db.Conn) -> tuple[list[str], bool]:
     """(product names and pack sizes the agent may say, whether this business sells products)."""
     t = tenancy.get(conn, conn.tid)
     if t is None or "orders" not in loader.modules(t["template"]):
         return [], False
     products = catalog.list_products(conn, include_inactive=True)
-    return [x for p in products for x in (p["name"], p["pack_size"])], True
+    terms = [x for p in products for x in (p["name"], p["pack_size"])]
+    # "Paracetamol 500 mg" for "Paracetamol 500 mg tablets": people leave out the last word. Only
+    # naming it is excused; advice about it is still caught.
+    short = (_UP_TO_STRENGTH.match(p["name"]) for p in products)
+    return terms + [m[0] for m in short if m], True
 
 
 def end_of_call(conn: db.Conn, message: dict) -> str | None:

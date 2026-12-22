@@ -36,6 +36,29 @@ def test_a_wholesaler_gets_its_own_tools_and_catalogue(conn):
     assert shop.run_tool("t1", "book", CALLER).startswith("Unknown tool")
 
 
+def test_a_product_can_be_named_the_way_our_tools_write_it(conn):
+    shop = conn.for_tenant(tenancy.demo_id(conn, "wholesale"))
+    made = catalog.add(shop, "Paracetamol 500 mg tablets", "Strip of 10", 1800)
+    assert catalog.find(shop, "Paracetamol 500 mg tablets, Strip of 10")["id"] == made["id"]
+    for wrong in ("Paracetamol 500 mg tablets, Strip of 15", "Paracetamol 500 mg"):
+        with pytest.raises(catalog.CatalogError):
+            catalog.find(shop, wrong)
+
+
+def test_a_shortened_product_name_may_be_said_but_not_advised(conn):
+    shop = conn.for_tenant(tenancy.demo_id(conn, "wholesale"))
+    catalog.add(shop, "Paracetamol 500 mg tablets", "Strip of 10", 1800)
+    guard = VoiceCall("demo-wholesale").guard
+    assert not guard.check("Paracetamol 500 mg की 10 strips, सही है?").blocked
+    for advice in (
+        "बुखार में Paracetamol 500 mg ले लीजिए।",
+        "Paracetamol 500 mg दिन में दो बार दीजिए।",
+        "Paracetamol 650 mg की 10 strips, सही है?",
+        "Ibuprofen 400 mg भी है।",
+    ):
+        assert guard.check(advice).blocked, advice
+
+
 def test_an_unknown_business_is_refused(conn):
     with pytest.raises(UnknownBusiness):
         VoiceCall("no-such-business")
