@@ -236,6 +236,7 @@ export async function startOwnCall(
   const stops: (() => void)[] = [];
   let started = false; // startOwnCall returned: from then on, endings go to the events
   let live = false;
+  let hungUp = false; // the service closed the call: whatever the connection does next isn't a drop
   let ended = false;
   let endedBy: string | undefined; // why it ended before it started, if not the page cancelling
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
@@ -291,6 +292,7 @@ export async function startOwnCall(
     }),
   );
   pc.addEventListener("connectionstatechange", () => {
+    if (hungUp) return; // the page is already ending
     const state = pc.connectionState;
     if (state === "connected") {
       clearTimeout(dropTimer);
@@ -317,6 +319,7 @@ export async function startOwnCall(
     // The service closes this channel when it hangs up, at once. The connection's own state can't
     // tell a hang-up from a drop, and takes seconds to change.
     pc.createDataChannel("events").addEventListener("close", () => {
+      hungUp = true;
       clearTimeout(dropTimer);
       dropTimer = setTimeout(() => end(live ? undefined : NOT_CONNECTED), LAST_WORDS_MS);
     });

@@ -162,6 +162,21 @@ describe("startOwnCall", () => {
     expect(ev.onEnded).not.toHaveBeenCalled();
   });
 
+  it.each(["disconnected", "failed", "connected"])("still ends quietly if the state turns %s right after a hang-up", async (state) => {
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    vi.useFakeTimers();
+    FakePeer.last.channel.dispatchEvent(new Event("close"));
+    vi.advanceTimersByTime(100);
+    FakePeer.last.become(state);
+    vi.advanceTimersByTime(300);
+    expect(ev.onEnded).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10_000);
+    expect(ev.onEnded).toHaveBeenCalledTimes(1);
+    expect(ev.onError).not.toHaveBeenCalled();
+  });
+
   it("ends quietly when the service hangs up, even if the connection then goes away", async () => {
     const ev = events();
     await startOwnCall("https://voice.example.test", "t", ev);
