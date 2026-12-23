@@ -1,7 +1,8 @@
 /**
- * The browser side of a voice web call. The only file that touches the Vapi Web SDK, so the voice
- * platform can change behind it (the frontend twin of the backend's VoiceOrchestrator, ADR-0029).
- * The SDK (with its WebRTC dependency) loads only when a call starts, so pages stay light.
+ * The browser side of a voice web call: the only file that knows the voice vendor, so it can change
+ * behind it (the frontend twin of the backend's VoiceOrchestrator).
+ * - `startCall`: Vapi (ADR-0029), through its Web SDK, which loads only when a call starts.
+ * - `startOwnCall`: our own voice service (ADR-0040), plain WebRTC with no SDK (issue #85).
  */
 
 export type CallRole = "assistant" | "user";
@@ -13,6 +14,8 @@ export type CallEvents = {
   onVolume: (level: number) => void;
   onTranscript: (role: CallRole, text: string) => void;
   onError: (message: string) => void;
+  /** The caller's microphone carried speech-level sound. For a stack that sends no transcripts. */
+  onCallerHeard?: () => void;
 };
 
 export type VoiceCall = { stop: () => void };
@@ -144,5 +147,200 @@ export async function startCall(
     stop(); // connected after the page asked to cancel: hang up at once
     throw new CallCancelled();
   }
+  return { stop };
+}
+
+// --- Our own voice stack (ADR-0040, contracts.md §6.3) ------------------------------------------
+
+const ICE_WAIT_MS = 2000; // the offer goes out with the candidates gathered by then
+const OFFER_TIMEOUT_MS = 15_000;
+const DROP_WAIT_MS = 4000; // a "disconnected" connection often recovers; give it this long
+const SPEAKING_LEVEL = 0.04; // the agent's audio above this counts as it speaking
+const QUIET_MS = 600; // …and this long below it hands the turn back to the caller
+const HEARD_LEVEL = 0.08; // the caller's microphone above this counts as speech
+
+/** Measures a stream's loudness (0–1) every 100 ms. Returns the function that stops it. */
+function meter(stream: MediaStream, onLevel: (level: number) => void): () => void {
+  const Ctx =
+    window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return () => {};
+  const ctx = new Ctx();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  const timer = setInterval(() => {
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += ((v - 128) / 128) ** 2;
+    onLevel(Math.min(1, Math.sqrt(sum / buf.length) * 4));
+  }, 100);
+  return () => {
+    clearInterval(timer);
+    void ctx.close();
+  };
+}
+
+function iceGathered(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((done) => {
+    const t = setTimeout(done, ICE_WAIT_MS);
+    pc.addEventListener("icegatheringstatechange", () => {
+      if (pc.iceGatheringState === "complete") {
+        clearTimeout(t);
+        done();
+      }
+    });
+  });
+}
+
+async function refusal(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail) return body.detail;
+  } catch {
+    // not JSON: fall through to the plain sentence
+  }
+  return "The voice service didn't accept the call. Please try again.";
+}
+
+/**
+ * Start a web call on our own voice service. `url` and `token` come from `POST /api/try/{id}/start`;
+ * the token, not the page, tells the service which business this is. Call `requestMicrophone()`
+ * first. Aborting `signal` cancels a pending start and hangs up a call that connects afterwards.
+ *
+ * The service sends no transcripts yet, so `onTranscript` isn't called. `onCallerHeard` is, once.
+ */
+export async function startOwnCall(
+  url: string,
+  token: string,
+  events: CallEvents,
+  signal?: AbortSignal,
+): Promise<VoiceCall> {
+  if (signal?.aborted) throw new CallCancelled();
+  let mic: MediaStream;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch {
+    throw new MicBlockedError();
+  }
+  // TODO(V5, #84): ICE servers (STUN/TURN) from the voice service, for networks that block direct WebRTC.
+  const pc = new RTCPeerConnection();
+  const sound = new Audio();
+  sound.autoplay = true;
+  const stops: (() => void)[] = [];
+  let started = false; // startOwnCall returned: from then on, endings go to the events
+  let live = false;
+  let ended = false;
+  let endedBy: string | undefined; // why it ended before it started, if not the page cancelling
+  let dropTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const close = () => {
+    clearTimeout(dropTimer);
+    stops.forEach((s) => s());
+    pc.close();
+    mic.getTracks().forEach((t) => t.stop());
+    sound.srcObject = null;
+  };
+  const end = (problem?: string) => {
+    if (ended) return;
+    ended = true;
+    endedBy = problem;
+    signal?.removeEventListener("abort", stop);
+    close();
+    if (!started) return;
+    if (problem) events.onError(problem);
+    else events.onEnded();
+  };
+  const stop = () => end();
+  /** The start can't go on: cancelled by the page, or the connection already ended. */
+  const gone = () =>
+    signal?.aborted ? new CallCancelled() : new Error(endedBy ?? "The call ended before it connected. Please try again.");
+
+  let speaker: CallRole = "user";
+  let loudAt = 0;
+  pc.addEventListener("track", (e) => {
+    const stream = e.streams[0] ?? new MediaStream([e.track]);
+    sound.srcObject = stream;
+    void sound.play().catch(() => {});
+    stops.push(
+      meter(stream, (level) => {
+        events.onVolume(level);
+        const now = Date.now();
+        if (level > SPEAKING_LEVEL) {
+          loudAt = now;
+          if (speaker !== "assistant") events.onSpeaking((speaker = "assistant"));
+        } else if (speaker === "assistant" && now - loudAt > QUIET_MS) {
+          events.onSpeaking((speaker = "user"));
+        }
+      }),
+    );
+  });
+  let heard = false;
+  stops.push(
+    meter(mic, (level) => {
+      if (!heard && level > HEARD_LEVEL) {
+        heard = true;
+        events.onCallerHeard?.();
+      }
+    }),
+  );
+  pc.addEventListener("connectionstatechange", () => {
+    const state = pc.connectionState;
+    if (state === "connected") {
+      clearTimeout(dropTimer);
+      if (!live) {
+        live = true;
+        events.onLive();
+      }
+    } else if (state === "failed") {
+      end(live ? undefined : "The call couldn't connect. Check your internet and try again.");
+    } else if (state === "closed") {
+      end();
+    } else if (state === "disconnected") {
+      clearTimeout(dropTimer);
+      dropTimer = setTimeout(() => end(), DROP_WAIT_MS);
+    }
+  });
+  signal?.addEventListener("abort", stop, { once: true });
+
+  try {
+    pc.addTransceiver(mic.getAudioTracks()[0]!, { direction: "sendrecv" });
+    pc.createDataChannel("events");
+    await pc.setLocalDescription(await pc.createOffer());
+    await iceGathered(pc);
+    if (ended) throw gone();
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), OFFER_TIMEOUT_MS);
+    const cancel = () => timeout.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    let res: Response;
+    try {
+      res = await fetch(`${url.replace(/\/+$/, "")}/offer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, sdp: pc.localDescription?.sdp, type: "offer" }),
+        signal: timeout.signal,
+      });
+    } catch {
+      if (signal?.aborted) throw new CallCancelled();
+      throw new Error("The voice service didn't answer. Check your internet and try again.");
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+    if (!res.ok) throw new Error(await refusal(res));
+    const answer = (await res.json()) as RTCSessionDescriptionInit;
+    if (ended) throw gone();
+    await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+  } catch (err) {
+    const was = ended;
+    end();
+    throw signal?.aborted ? new CallCancelled() : was ? gone() : err;
+  }
+  if (ended) throw gone(); // cancelled, or the connection failed, while the answer was applied
+  started = true;
   return { stop };
 }
