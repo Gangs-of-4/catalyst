@@ -6,7 +6,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 
 **Statuses:** `Accepted` · `Proposed` (written down, awaiting team approval — do not build on it as if settled) · `Superseded` · `Rejected`. ADRs are never deleted; a reversal is a new ADR. If a change would reverse an Accepted ADR, write it as **Proposed**.
 
-**Open decisions** (not yet ADRs) are at the bottom: D3–D7. D1 is decided (ADR-0029, Accepted); D2 is still a Proposed ADR (ADR-0030).
+**Open decisions** (not yet ADRs) are at the bottom: D3–D7. D1 is decided (Vapi for now, ADR-0029; our own stack next, ADR-0040); D2 is still a Proposed ADR (ADR-0030).
 
 **Path note (2026-10-26):** older ADRs say `src/...`. The layout is now `backend/src/...` everywhere (e.g. `backend/src/providers/`). Section numbers (`architecture.md` §N) in ADRs dated before 2026-10-26 refer to the earlier architecture doc; see git history.
 
@@ -17,11 +17,11 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0001 | Adopt a Claude Code context-engineering structure | Accepted | Free |
 | ADR-0002 | Zero-budget as a binding architectural constraint | Accepted — *challenged by ADR-0029, ADR-0030 (Proposed)* | Free |
 | ADR-0003 | Oracle Cloud Always Free as the single production host | Accepted — *RAM figure disputed, see D3* | Free tier with limits |
-| ADR-0004 | Self-hosted Pipecat over paid Vapi/Retell | Accepted — *pilot uses Vapi per ADR-0029; Pipecat stays the long-term path* | Free |
+| ADR-0004 | Self-hosted Pipecat over paid Vapi/Retell | Accepted — *Vapi is interim (ADR-0029); the Pipecat build is ADR-0040* | Free |
 | ADR-0005 | WebRTC-first development; PSTN deferred | Accepted — *challenged by ADR-0030 (Proposed)* | Free |
 | ADR-0006 | Telephony cost passed through per-client | Accepted — *challenged by ADR-0030 (Proposed)* | Deferred paid |
-| ADR-0007 | Groq free tier for live-call STT and LLM | Accepted | Free tier with limits |
-| ADR-0008 | Kokoro + Piper for TTS over paid Sarvam/ElevenLabs | Accepted | Free |
+| ADR-0007 | Groq free tier for live-call STT and LLM | **Superseded by ADR-0040** for calls | Free tier with limits |
+| ADR-0008 | Kokoro + Piper for TTS over paid Sarvam/ElevenLabs | **Superseded by ADR-0040** | Free |
 | ADR-0009 | Gemini Flash free tier for offline parsing and embeddings | Accepted | Free tier with limits |
 | ADR-0010 | Self-hosted Postgres + pgvector over Supabase/managed DB | Accepted | Free |
 | ADR-0011 | Self-hosted Langfuse over Langfuse Cloud | Accepted | Free |
@@ -34,7 +34,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0018 | Separate agent configs for customer care vs. outbound sales | Accepted | Free |
 | ADR-0019 | Inbound-first; outbound blocked on paid DLT registration | Accepted | Deferred paid |
 | ADR-0020 | Reject self-hosting speech models (Whisper/Piper) | **Superseded by ADR-0021** | Deferred paid (assumed API cost) |
-| ADR-0021 | Adopt self-hosted faster-whisper + Piper | Accepted — **supersedes ADR-0020**; *challenged by ADR-0029 (Proposed)* | Free |
+| ADR-0021 | Adopt self-hosted faster-whisper + Piper | **Superseded by ADR-0040** for calls; had superseded ADR-0020 | Free |
 | ADR-0022 | Vapi/Retell as the default voice platform | Rejected — *ADR-0029 (Proposed) would use one for the pilot only* | Deferred paid |
 | ADR-0023 | Managed Postgres, managed Redis, paid secret manager | Rejected | Deferred paid |
 | ADR-0024 | Speculative phone number provisioning | Rejected — *ADR-0030 (Proposed) would allow one pilot number* | Deferred paid |
@@ -42,7 +42,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0026 | A separate vector database | Rejected | Free tier with limits (would've added its own footprint) |
 | ADR-0027 | BFSI vertical | Rejected | N/A — not a cost decision |
 | ADR-0028 | Clinics first, coaching second; D2C and real estate deferred | Accepted — supersedes the vertical order in ADR-0027's consequences and the old `CLAUDE.md` | N/A |
-| ADR-0029 | Managed voice platform for the pilot behind `VoiceOrchestrator` (D1) | Accepted — Vapi | Deferred paid → paid during pilot |
+| ADR-0029 | Managed voice platform for the pilot behind `VoiceOrchestrator` (D1) | Accepted — Vapi; *interim, being replaced by ADR-0040* | Deferred paid → paid during pilot |
 | ADR-0030 | One team-funded phone number for the pilot (D2) | **Proposed** — *demo uses Vapi web calls* | Paid during pilot |
 | ADR-0031 | Clinic escalation by doctor-approved red-flag list, not "any symptom" | Accepted | Free |
 | ADR-0032 | Backend owns the brain: agent tools API, safety guard in our code | Accepted | Free |
@@ -54,7 +54,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0038 | Self-serve onboarding and owner custom instructions | Accepted | Free tier with limits (one Vapi assistant per business) |
 | ADR-0042 | React (Vite + TypeScript + Tailwind + shadcn/ui) for the frontend | Accepted — *amends the frontend row of ADR-0035; replaces the Next.js plan* | Free |
 | ADR-0039 | Render + Neon for the Phase 2 backend; residency exception; app-level tenant scoping | **Proposed** — *would supersede ADR-0003 for Phase 2; departs from ADR-0010, ADR-0016, ADR-0023* | Free tier with limits |
-| ADR-0040 | Target voice stack: self-hosted Pipecat + Sarvam in India | **Proposed** — *would change ADR-0008, ADR-0021, ADR-0029* | Deferred paid |
+| ADR-0040 | Target voice stack: self-hosted Pipecat + Sarvam in India | Accepted — **supersedes ADR-0008, ADR-0021**; *replaces ADR-0029 at the switch* | Deferred paid |
 | ADR-0041 | Vercel rewrites `/api` to the backend for first-party session cookies | Accepted — *amends ADR-0036 decision 4* | Free tier with limits |
 | ADR-0043 | Move the frontend from Vercel Hobby to Cloudflare Workers (static assets) | **Proposed** — *would supersede ADR-0036; would carry ADR-0041's `/api` forwarding over as a Worker script* | Free tier with limits |
 
@@ -149,7 +149,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 ### ADR-0007: Groq free tier for live-call STT and LLM
 
 - **Date:** 2026-09-12
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0040 for calls, 2026-12-22. Calls use Sarvam for speech and the language model. Groq still reads WhatsApp commands; its free limits are too small for calls.
 - **Cost implication:** Free tier with limits — subject to Groq's rate limits/quotas.
 
 **Context:** Live-call STT and LLM inference need low latency more than raw quality (see `CLAUDE.md`, `context/architecture.md` §11). Groq's free tier runs on purpose-built low-latency inference hardware.
@@ -163,7 +163,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 ### ADR-0008: Kokoro + Piper for TTS over paid Sarvam/ElevenLabs
 
 - **Date:** 2026-09-12
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0040 (2026-12-22)
 - **Cost implication:** Free — self-hosted, open-source (Kokoro is Apache 2.0). Sarvam/ElevenLabs remain `Deferred paid` upgrades behind the abstraction layer.
 
 **Context:** Paid TTS (Sarvam, ElevenLabs) has per-character or per-minute cost incompatible with zero budget at volume.
@@ -317,7 +317,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 ### ADR-0021: Adopt self-hosted faster-whisper + Piper
 
 - **Date:** 2026-09-12
-- **Status:** Accepted — supersedes ADR-0020
+- **Status:** Superseded by ADR-0040 (2026-12-22) for calls. It had superseded ADR-0020.
 - **Cost implication:** Free — CPU-only inference on the already-free Oracle ARM compute (ADR-0003); zero incremental cost.
 
 **Context:** ADR-0020 rejected self-hosting these models because GPU and ops cost were judged to exceed paid API cost — a conclusion that assumed a budget existed to pay for either the GPU or the APIs. Under the zero-budget constraint (ADR-0002), neither assumption holds: there's no budget for paid APIs at scale, and the Oracle Always Free VM provides CPU compute (not GPU) at zero cost.
@@ -495,12 +495,12 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 
 ## Proposed
 
-ADR-0029 and ADR-0031 were accepted on 2026-10-27 and stay here so their history reads in order. The rest need team approval. Until approved, the Accepted ADRs they challenge still stand — but build behind the interfaces so either outcome works.
+ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. They stay here so their history reads in order. The rest need team approval. Until approved, the Accepted ADRs they challenge still stand — but build behind the interfaces so either outcome works.
 
 ### ADR-0029: Managed voice platform for the pilot behind `VoiceOrchestrator` (D1)
 
 - **Date:** 2026-10-26
-- **Status:** Accepted — Team lead chose Vapi, 2026-10-27.
+- **Status:** Accepted — Team lead chose Vapi, 2026-10-27. **Interim since 2026-12-22:** ADR-0040 replaces it. Vapi stays live until task V8 in `context/voice-stack.md` is done, then this ADR becomes Superseded.
 - **Cost implication:** Paid during the pilot (per-minute platform fees, VERIFY current pricing); Pipecat stays the long-term low-cost path.
 - **Would change:** ADR-0002 (zero budget), ADR-0004 (Pipecat default), ADR-0015 (1.2–2 s accepted), ADR-0021 (self-hosted speech), ADR-0022 (Vapi/Retell rejected as default).
 
@@ -568,15 +568,24 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27 and stay here so their history
 ### ADR-0040: Target voice stack — self-hosted Pipecat + Sarvam in India
 
 - **Date:** 2026-11-10
-- **Status:** **Proposed** — the target for real phone calls, after Phase 2. Vapi stays for Phase 2 (ADR-0029).
-- **Cost implication:** Deferred paid — Sarvam speech APIs are paid per use; estimated total about ₹2–3 per minute (VERIFY) against about ₹10–35 per minute on Vapi (VERIFY).
-- **Would change:** ADR-0008 (Kokoro + Piper chosen over paid Sarvam), ADR-0021 (self-hosted faster-whisper + Piper), ADR-0029 (Vapi for the pilot). Builds on ADR-0004 (Pipecat as the long-term path).
+- **Status:** Accepted, 2026-12-22. The whole team agreed to remove the Vapi dependency; approval of PR #79 by all four members is the written record, and it merges only after that. Vapi keeps running until the switch (task V8 in `context/voice-stack.md`).
+- **Cost implication:** Deferred paid. Measured on a prototype: Sarvam costs about ₹1.29 per minute, against ₹6.54 on Vapi (3 live calls, at ₹90 per dollar, VERIFY). The server, phone line and GST are extra.
+- **Changes:** supersedes ADR-0007 (Groq), ADR-0008 (Kokoro + Piper) and ADR-0021 (self-hosted faster-whisper + Piper) for calls. ADR-0029 (Vapi) becomes the interim stack. Builds on ADR-0004 (Pipecat).
 
 **Context:** Two things push us off Vapi once real calls start. Cost: Vapi's per-minute price makes the D4 pricing hypothesis (₹3,000 for 500 minutes) lose money. Regulation: our understanding is that DoT/TRAI rules require SIP telephony media for Indian numbers to stay in India (VERIFY), which makes Vapi's cloud plus an Indian number doubtful. Self-hosted Kokoro/Piper and faster-whisper were chosen for zero cost but are weak on Hinglish and latency (ADR-0015).
 
-**Decision (proposed):** For real phone calls, run Pipecat on an India-region host behind `VoiceOrchestrator`, with Sarvam for Indian-language STT and TTS behind `SpeechToText` / `TextToSpeech`, and an Indian telephony provider behind `TelephonyProvider`. The safety guard runs in-process (ADR-0032).
+**Evidence:** A laptop prototype handled 12 of 12 test calls by fake patients correctly, with a median reply delay of 1.57 s (Vapi's own figure: 1.48 s). Neither meets the 1 s target (C2). Real callers, noise and phone-quality audio are not tested yet. Details: `context/voice-stack.md` §2.
 
-**Consequences:** Needs a spike comparing Sarvam with the current Vapi stack on Hinglish accuracy and latency (extends S2/S3), a real cost-per-minute measurement (D4), and the India host from ADR-0039's revisit. Until accepted, nothing is built for it in Phase 2.
+**Decision:**
+1. Run every call on our own Pipecat service, on an always-on server, and remove Vapi once task V8 passes.
+2. Use Sarvam for speech to text, the language model and text to speech. The language model is an addition to the 2026-11-10 proposal, which named only speech.
+3. Use Pipecat's own Sarvam services inside `backend/src/providers/voice_orchestrator/`. We don't build `SpeechToText` and `TextToSpeech` for this, which also changes the proposal: Pipecat already gives every vendor the same shape.
+4. The safety guard runs in-process and checks every sentence before it is spoken (ADR-0032).
+5. Phone calls, when they come, go through an Indian provider behind `TelephonyProvider` (D2).
+
+**Not decided here:** the host (D3; an India region is still the aim), where Sarvam processes and stores data (VERIFY), and the phone provider (D2). The residency rule still applies before any real patient call.
+
+**Consequences:** We run and watch one more server ourselves. We depend on one paid vendor and a prepaid balance, so a low-credit alert and a fallback are required (task V7). The voice service imports our backend code and has its own `DATABASE_URL`, so it is a second backend process with database access, not only a voice layer that calls tools (ADR-0032). The business comes from the signed call token, and every query stays tenant-scoped. The work is tasks V0–V9 in `context/voice-stack.md`.
 
 ---
 
@@ -640,9 +649,9 @@ Not yet decided. Do not resolve these in code; keep the relevant part behind an 
 
 | ID | Question | Notes |
 |---|---|---|
-| D1 | Voice stack for the pilot | Decided 2026-10-27 by the team lead: Vapi (ADR-0029, Accepted). |
+| D1 | Voice stack for the pilot | Decided 2026-10-27 by the team lead: Vapi (ADR-0029). Decided 2026-12-22 by the team: replace it with Pipecat + Sarvam (ADR-0040). |
 | D2 | Real phone number for the pilot | → ADR-0030 (Proposed). Provider decided by spike S1. |
-| D3 | Hosting | Phase 2 backend → ADR-0039 (Proposed): Render + Neon, Singapore. The questions below still apply to the pilot host. If D1 goes managed, the VM no longer runs speech models — re-check the RAM budget. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
+| D3 | Hosting | **Today:** the backend runs on Vercel, Singapore (`sin1`), with Neon; Render is kept only as a rollback. ADR-0039 (Proposed) still says Render: a Proposed ADR for the move to Vercel is due as step 7 of issue #71. **Open:** the always-on host for the voice service (ADR-0040, `context/voice-stack.md` §7), and the pilot host. Speech runs at Sarvam, not on our server, so the old RAM budget no longer applies. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
 | D4 | Pricing vs cost | Pricing hypothesis: ₹3,000 for up to 500 minutes. Our earlier estimate put effective AI call cost at roughly ₹6–9/min; if that holds, a fully used Starter plan costs more to serve than it earns. Measure real per-minute cost during the pilot, before Gate 1. |
 | D5 | WhatsApp Business setup | Reminders, alerts and summaries need the WhatsApp Business Platform, approved utility templates and per-message charges (VERIFY current pricing — the change listed for Oct 2026 in `open-source.md` needs re-checking). Repeating urgent alerts and reminders outside a 24-hour window are paid template messages. Business verification can take time — start early. |
 | D6 | Work-area owners | Areas A–D in `context/team.md`. Owners TBD. |

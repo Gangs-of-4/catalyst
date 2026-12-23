@@ -2,7 +2,9 @@
 
 Technical design for Catalyst. Read `CLAUDE.md` and `context/mvp.md` first. Interfaces and schemas are in `context/contracts.md`; decisions are in `context/decisions.md`.
 
-> No application code exists yet. This is the target design, to be corrected against reality as it's built.
+> **Read §1 first.** It separates what runs today from what we are building next. The later sections describe the target; where today differs, they say so. Last checked against the code on 22 Dec 2026.
+
+**Working on voice?** Read [`voice-stack.md`](voice-stack.md) too. It is the design, the task list and the known traps for replacing Vapi with our own stack.
 
 **Tags:** every component is marked **[MVP]** (needed for the clinic pilot) or **[Post-MVP]** (designed for, not built now). Don't build Post-MVP pieces unless the team decides to (see `CLAUDE.md` working agreement).
 
@@ -10,36 +12,74 @@ Technical design for Catalyst. Read `CLAUDE.md` and `context/mvp.md` first. Inte
 
 ## 1. System overview [MVP]
 
-Our backend owns the brain; the voice stack only talks (ADR-0032).
+Our backend owns the brain; the voice stack only talks (ADR-0032). That holds today and in the target, which is why the voice stack can be replaced without touching booking, prompts or the desk.
+
+### 1.1 Today (live)
 
 ```mermaid
 flowchart LR
-    Patient((Patient)) -->|dials clinic number| Clinic[Clinic number]
-    Clinic -->|conditional forward: busy / no answer / after hours| Pilot[Pilot number]
-    Pilot --> Voice[Voice stack<br/>VoiceOrchestrator — D1]
-    Voice -->|custom-LLM route| Guard[LLM + safety guard<br/>backend/src/safety]
-    Voice -->|agent tools API| API[backend/src/api + agents]
-    API --> Booking[booking]
-    API --> Knowledge[knowledge]
-    API --> Safety[red-flag engine]
-    API --> WA[channels/whatsapp]
-    Booking --> DB[(Postgres + pgvector<br/>tenant_id + RLS)]
-    Knowledge --> DB
-    WA <-->|doctor commands, alerts,<br/>reminders, summary| Doctor((Doctor / staff))
-    Web[Receptionist web app<br/>frontend/] --> API
-    Voice -->|transfer: chain numbers only| Chain((Contact chain mobiles))
+    Caller((Caller)) <-->|web call| Web[Web app: try page<br/>React, Vercel]
+    Web <-->|audio| Vapi[Vapi<br/>Deepgram + GPT-4.1 mini + Azure voice]
+    Vapi -->|"tool calls, end-of-call report"| API[Backend<br/>FastAPI on Vercel, Singapore]
+    Web -->|"/api"| API
+    API --> Mod[agents · booking · knowledge<br/>orders · safety · verticals]
+    Mod --> DB[(Neon Postgres<br/>Singapore)]
+    Owner((Owner)) --> Web
 ```
 
-- **Voice layer.** This is a managed platform or self-hosted Pipecat, behind `VoiceOrchestrator` (D1 / ADR-0029, Proposed). It handles audio, turn-taking, barge-in and transfer, and it calls our nine tools (`contracts.md` §1).
-- **Backend** (Python 3.12 + FastAPI, `backend/src/`). It holds the knowledge, schedule, rules, safety decisions, alerts and the transcript store.
-- **WhatsApp.** This is its own module, with preview-and-confirm on every write (ADR-0034).
-- **Receptionist web app.** It uses the same backend API as everything else.
+- **No phone number yet.** Every call is a web call (D2 / ADR-0030 open). Live transfer says "not available".
+- **Voice is Vapi** (ADR-0029), one assistant per business. We push the prompt, voice and webhook URL to it when settings are saved.
+- **Safety is the prompt plus a scan after the call.** There is no in-call guard yet, so **no real patient calls** (ADR-0035).
+- **Tenant isolation is in app code** (`core/db.py` refuses an unscoped query). Postgres RLS is not on yet (ADR-0039).
+- **WhatsApp** commands work with the Twilio sandbox, but it is not configured on the live backend.
+- **No scheduled jobs.** `workers/` is empty: no reminders, repeating alerts or weekly summary.
+- **Render** still runs as a rollback until the checks in issue #71 pass.
+
+### 1.2 Target: our own voice stack
+
+**Accepted (ADR-0040), not built yet.** Only the voice part changes.
+
+```mermaid
+flowchart LR
+    Caller((Caller)) <-->|web call| Web[Web app]
+    Phone((Phone caller)) -.->|"later, D2"| Voice
+    Web <-->|WebRTC audio| Voice
+    subgraph Voice[Voice service: always-on server]
+        P[Pipecat runs the call<br/>Sarvam hears, thinks, speaks]
+        G[Our safety guard<br/>checks every sentence]
+    end
+    Web -->|"/api"| API[Backend on Vercel]
+    Voice --> Mod[agents · booking · knowledge<br/>safety · verticals<br/>same code]
+    API --> Mod
+    Mod --> DB[(Postgres)]
+```
+
+| Part | Today | Target | Changes? |
+|---|---|---|---|
+| Runs the call | Vapi | Pipecat, on our server | **Yes** |
+| Speech to text | Deepgram, through Vapi | Sarvam | **Yes** |
+| Language model | GPT-4.1 mini, through Vapi | Sarvam 105B | **Yes** |
+| Text to speech | Azure, through Vapi | Sarvam | **Yes** |
+| Safety | Scan after the call | Guard on every sentence, in the call | **Yes** |
+| Prompt, tools, booking, knowledge | Our backend | The same code, imported by the voice service | No |
+| API, web app, desk, database | Vercel, Neon | The same | No |
+
+Both stacks run side by side during the change, chosen per business. **Vapi stays the default until task V8 in `voice-stack.md` is done.**
+
+### 1.3 Who does what
+
+- **Voice layer.** Audio, turn taking, interruptions and (later) transfer. It holds no business rule.
+- **Backend** (Python 3.12 + FastAPI, `backend/src/`). Knowledge, schedule, orders, rules, safety, alerts and transcripts.
+- **WhatsApp.** Its own module, with preview-and-confirm on every write (ADR-0034).
+- **Web app** (`frontend/app/`). The desk, settings, sign-up, try page and admin, all on the same API.
 
 ---
 
 ## 2. Agent tools API and call flow [MVP]
 
-The nine tools are `get_clinic_info`, `find_slots`, `book`, `reschedule`, `cancel`, `create_callback`, `escalate`, `transfer` and `log_call_outcome`. Their contracts are in `contracts.md` §1. HTTP routes live in `backend/src/api/` and handlers in `backend/src/agents/`.
+The nine tools are `get_clinic_info`, `find_slots`, `book`, `reschedule`, `cancel`, `create_callback`, `escalate`, `transfer` and `log_call_outcome`. Their contracts are in `contracts.md` §1; §1.10 and §1.11 add `find_booking` and the wholesale tools. Handlers are in `backend/src/agents/tools.py`, and `tools.run()` is the only entry point.
+
+**How they are called.** Today Vapi posts them to `/vapi/webhook/{public_id}` (`contracts.md` §1.10). Our own voice service will import and call `tools.run()` directly. The `/v1/tools/*` routes in `contracts.md` §1 are not built.
 
 A typical booking call runs like this:
 
@@ -57,11 +97,12 @@ A typical booking call runs like this:
 
 ## 3. Safety [MVP]
 
-Two pieces, both in `backend/src/safety/`, both in code (not just prompt):
+Two pieces, both in `backend/src/safety/`, both in code (not just prompt). **Neither is built yet.** Today there is `post_call.py`, which flags unsafe calls after they end, and red flags are handled by the prompt calling `escalate`.
 
 1. **Guard layer.** Every LLM reply on a clinic call is checked before it is spoken.
    - Any diagnosis, medicine or dosage advice is blocked. The guard replaces it with a safe line and escalates as `grey_zone`.
-   - With a managed platform, this runs via our custom-LLM endpoint (`contracts.md` §2). VERIFY that the chosen platform supports it. A platform that can't is not acceptable for healthcare.
+   - There is one guard function, `safety/guard.py` (task V2 in `voice-stack.md`). Our own voice stack calls it in-process, between the model and the voice.
+   - With a managed platform, it runs via our custom-LLM endpoint (`contracts.md` §2). VERIFY that the chosen platform supports it. A platform that can't is not acceptable for healthcare.
 2. **Red-flag engine.** It matches caller turns against `verticals/<name>/escalation-rules.yaml`:
    - routine reasons book;
    - red flags and grey-zone calls escalate;
@@ -80,7 +121,7 @@ Two pieces, both in `backend/src/safety/`, both in code (not just prompt):
 The model is generic: resources, services, availability rules, blocks and bookings (ADR-0033). The schema is in `contracts.md` §3.
 
 - Every booking has a `source`: `phone`, `whatsapp` or `walk_in`.
-- A Postgres exclusion constraint on `(tenant_id, resource_id, time range)` makes overlapping active bookings impossible from any channel.
+- A Postgres exclusion constraint on `(tenant_id, resource_id, time range)` makes overlapping active bookings impossible from any channel. *Today* this is a unique index on the slot start (`bookings_slot_lock`), which is enough while all slots have the same length (ADR-0035).
 - Cancelling or moving a booking frees the slot immediately.
 - No table or column is named after a clinic-only concept.
 
@@ -134,6 +175,9 @@ The call path is: clinic number → conditional forward (busy / no answer / afte
 Every voice, STT, TTS, LLM and telephony vendor sits behind our own interface in `backend/src/providers/`. **No vendor SDK is imported outside that directory** (ADR-0014). Switching the voice stack never touches business logic.
 
 ```python
+# Target interfaces. None of these base.py files exists yet: today voice_orchestrator/vapi.py and
+# llm/groq.py are plain modules.
+
 # backend/src/providers/voice_orchestrator/base.py
 class VoiceOrchestrator(Protocol):
     async def start_session(self, call_handle: CallHandle, *, agent_config: AgentConfig) -> VoiceSession: ...
@@ -161,18 +205,18 @@ class LLMProvider(Protocol):
     async def embed(self, text: str) -> list[float]: ...
 ```
 
-STT and TTS interfaces matter only if the pilot stays on Pipecat, or after the move back to it. A managed platform brings its own STT and TTS. Every implementation passes a shared contract test per interface.
+**STT and TTS on our own stack.** Pipecat already gives every speech vendor the same shape, so we don't build `SpeechToText` and `TextToSpeech` for it (ADR-0040, decision 3). Every implementation of an interface we do build passes a shared contract test.
 
 ---
 
 ## 9. Data, privacy and retention [MVP]
 
 - **Minimum patient data:** name, phone, slot, and an optional non-clinical reason for the visit.
-- **Multi-tenancy:** `tenant_id` plus RLS on every tenant table from its first migration (ADR-0016). The RLS session variable is set once per request.
+- **Multi-tenancy:** `tenant_id` plus RLS on every tenant table (ADR-0016). *Today* isolation is in app code only, under ADR-0039's Phase 2 exception; RLS is required before real patient calls.
 - **No PII in logs.** Log IDs only.
 - **Transcripts** live in our Postgres. **Recordings** are kept only after the caller has been told.
 - **Deletion** requests are handled manually by ops in the MVP. Tooling for it is Phase 2 item 87.
-- **Residency.** The rule is that personal data stays on India-region infra. Hosted STT, LLM and voice vendors may process it abroad, and the residency decision is open: see ADR-0029 and D3. The DPDP consent notice is reviewed with our mentor before go-live.
+- **Residency.** The rule is that personal data stays on India-region infra. *Today* the database and backend are in Singapore (ADR-0039's exception, to be revisited before real calls). Hosted STT, LLM and voice vendors may process it abroad, and the residency decision is open: see ADR-0029 and D3. The DPDP consent notice is reviewed with our mentor before go-live.
 
 ---
 
@@ -182,27 +226,29 @@ The jobs are: reminders, the weekly summary, repeating urgent alerts, and ops he
 
 ---
 
-## 11. Deployment and latency [MVP — numbers open]
+## 11. Deployment and latency [MVP — voice server open]
 
-- **Shape:** one Docker Compose stack (Postgres + pgvector, backend, workers, Caddy) on a single India-region VM. The Oracle Always Free plan is ADR-0003.
-- **RAM is disputed** (D3): 12 GB or 24 GB. If D1 goes managed, the VM no longer runs speech models, so the old budget below shrinks a lot. Re-check it on the team's own account.
-- **Latency target:** under ~1 s (C2). ADR-0015 accepted 1.2–2 s for the self-hosted CPU stack. This is linked to D1, and spike S3 measures the real number.
+**Where things run today**
 
-Old self-hosted estimate, kept for reference (Pipecat path):
+| Part | Where | Deployed by |
+|---|---|---|
+| Web app | Vercel project `catalyst` (a second copy runs on Cloudflare Workers) | `deploy-frontend.yml`, `deploy-cloudflare.yml` |
+| Backend | Vercel project `catalyst-api`, Singapore (`sin1`) | `deploy-backend.yml` |
+| Database | Neon Postgres, Singapore, pooled URL | — |
+| Voice | Vapi | — |
 
-| Stage | Estimate |
-|---|---|
-| VAD / turn end | 100–200 ms |
-| STT (Groq / faster-whisper fallback) | 200–400 / 400–700 ms |
-| Retrieval | 20–50 ms |
-| LLM (Groq / Cerebras) | 150–400 ms |
-| TTS (Kokoro / Piper, CPU) | 300–600 ms |
-| Playback | 100–200 ms |
-| **Total** | **~1.2–2.0 s** |
+Every deploy runs from GitHub Actions after CI passes on `main`.
 
-Old RAM estimate for the Pipecat path, against 24 GB: about 13.1 GB across Caddy, the app, the Pipecat worker, faster-whisper, Kokoro/Piper, Postgres, Redis, Celery and Langfuse. Redo it for D3.
+**What Vercel means for backend code.** The disk is read-only and an instance can stop after any response. So: no writing to `.env`, no background threads or timers, no state kept in memory between requests. After a deploy that changes prompts or tools, run `POST /api/admin/sync-agents` (`contracts.md` §6.2).
 
-**ARM:** if the Oracle ARM VM is used, every image needs an arm64 build. Verify ML wheels before relying on them.
+**The voice service needs a different host.** It holds a live connection for each call, so it runs on an always-on server, not on Vercel. The host is open: see `voice-stack.md` §7 and D3. ADR-0003 (one Oracle VM in India for everything) is still Accepted on paper, but nothing runs there.
+
+**Latency.** The target is under about 1 s (C2). Neither stack meets it yet:
+
+| | Median | p90 | How it was measured |
+|---|---|---|---|
+| Vapi | 1.48 s | 2.95 s | Vapi's own figure, 3 live calls |
+| Our prototype | 1.57 s | 2.32 s | Caller's last sound to agent's first sound, 12 test calls |
 
 ---
 

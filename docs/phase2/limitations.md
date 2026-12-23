@@ -7,7 +7,7 @@ These are the honest gaps as of 13 Nov 2026, each with the plan to close it.
 - **The agent can stall after "let me check the slots".** In a live test on 13 Nov, the clinic agent said it would look up slots and then didn't answer until the caller hung up. Not yet diagnosed: it could be a tool timeout, a cold start or a slow database. Next step: read the call's tool log on Render and in Vapi.
 - **Spoken phone numbers are hard.** The prompts already read the number back digit by digit (#51), but callers sometimes still have to repeat it, which uses up the 3-minute call cap. The next step is taking the caller ID on real phone calls.
 - **Web calls only.** There's no real phone number yet (D2, ADR-0030 Proposed). The test page uses Vapi web calls from the browser.
-- **The voice stack is hosted outside India** (Vapi). The target is self-hosted Pipecat + Sarvam in India (ADR-0040, Proposed).
+- **The voice stack is hosted outside India** (Vapi). The target is self-hosted Pipecat + Sarvam in India (ADR-0040, Accepted, not built yet).
 
 ## Limits and cost
 
