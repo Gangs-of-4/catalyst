@@ -27,6 +27,9 @@ def _reset_postgres() -> None:
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
             " WHERE datname = current_database() AND pid <> pg_backend_pid()"
         )
+        # Again: a background thread of the last test may have handed its connection back meanwhile,
+        # and the next test would be given a connection that was just terminated.
+        db.clear_pool()
         c.raw.execute("DROP SCHEMA public CASCADE")
         c.raw.execute("CREATE SCHEMA public")
         c.commit()
