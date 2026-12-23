@@ -4,6 +4,15 @@
  */
 import { api } from "@/lib/api";
 
+/** Vapi (the default), or our own voice service (ADR-0040, contracts.md §6.1, §6.3). */
+export type VapiVoice = { stack?: "vapi"; public_key: string; assistant_id: string };
+export type OwnVoice = { stack: "own" };
+
+/** `/start` on our own stack also gives the voice service's URL and a short-lived call token. */
+export type StartResult =
+  | { stack?: "vapi"; max_call_seconds: number }
+  | { stack: "own"; max_call_seconds: number; url: string; token: string };
+
 export type TryInfo = {
   public_id: string;
   name: string;
@@ -12,7 +21,7 @@ export type TryInfo = {
   modules: string[];
   labels: Partial<Record<"resource" | "resource_plural" | "booking" | "tenant" | "contact", string>>;
   /** null until the business's voice agent is switched on. */
-  voice: { public_key: string; assistant_id: string } | null;
+  voice: VapiVoice | OwnVoice | null;
   try_saying: string[];
 };
 
@@ -56,8 +65,7 @@ export const getTryInfo = (publicId: string, signal?: AbortSignal) => api<TryInf
 export const getBoard = (publicId: string, signal?: AbortSignal) => api<Board>(`${base(publicId)}/board`, { signal });
 
 /** The call-cap check before a web call: 429 MINUTES_USED_UP or 503 VOICE_NOT_CONFIGURED otherwise. */
-export const startCheck = (publicId: string) =>
-  api<{ max_call_seconds: number }>(`${base(publicId)}/start`, { method: "POST" });
+export const startCheck = (publicId: string) => api<StartResult>(`${base(publicId)}/start`, { method: "POST" });
 
 /** Ids of bookings or orders on the board, to spot new ones as they arrive. */
 export function boardIds(board: Board): Set<number> {

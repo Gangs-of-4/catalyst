@@ -10,6 +10,7 @@ import { resetHealth } from "@/lib/health";
 import { DemoRedirect, TryPage } from "./try";
 
 const startCallMock = vi.fn();
+const startOwnMock = vi.fn();
 const micMock = vi.fn();
 const loadMock = vi.fn();
 vi.mock("@/lib/voice", async () => {
@@ -27,6 +28,11 @@ vi.mock("@/lib/voice", async () => {
     // If the spy returns an Error, throw it here, outside the spy, as the real startCall would.
     startCall: async (...args: unknown[]) => {
       const result = await startCallMock(...args);
+      if (result instanceof Error) throw result;
+      return result;
+    },
+    startOwnCall: async (...args: unknown[]) => {
+      const result = await startOwnMock(...args);
       if (result instanceof Error) throw result;
       return result;
     },
@@ -97,6 +103,7 @@ const renderAt = (path: string) =>
 
 beforeEach(() => {
   startCallMock.mockReset();
+  startOwnMock.mockReset();
   resetHealth();
   micMock.mockReset();
   loadMock.mockReset();
@@ -169,6 +176,57 @@ describe("<TryPage>", () => {
     // The booking made during the call shows up, marked as new.
     expect(await screen.findByText("Sita K.")).toBeTruthy();
     expect(screen.getByText(/New ·/)).toBeTruthy();
+  });
+
+  it("on our own stack, starts the call with the URL and token from /start, without the Vapi library", async () => {
+    let events: CallEvents | undefined;
+    startOwnMock.mockImplementation(async (_url: string, _token: string, ev: CallEvents) => {
+      events = ev;
+      return { stop: vi.fn() };
+    });
+    mockApi({
+      "GET /api/try/abc123": () => json(200, { ...INFO, voice: { stack: "own" } }),
+      "GET /api/try/abc123/board": () => json(200, bookings()),
+      "GET /healthz": () => json(200, { ok: true }),
+      "POST /api/try/abc123/start": () =>
+        json(200, { stack: "own", max_call_seconds: 120, url: "https://voice.example.test", token: "tok.sig" }),
+    });
+    renderAt("/b/abc123/try");
+    await screen.findByText("Ramesh G.");
+    fireEvent.click(screen.getByRole("button", { name: "Talk to your front desk" }));
+    await waitFor(() =>
+      expect(startOwnMock).toHaveBeenCalledWith(
+        "https://voice.example.test",
+        "tok.sig",
+        expect.any(Object),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(loadMock).not.toHaveBeenCalled();
+    expect(startCallMock).not.toHaveBeenCalled();
+    act(() => events!.onLive());
+    expect(await screen.findByRole("button", { name: "End the call" })).toBeTruthy();
+    // No transcripts on this stack: hearing the caller's microphone is what counts.
+    act(() => events!.onCallerHeard?.());
+    act(() => events!.onEnded());
+    expect(await screen.findByRole("button", { name: "Talk to your front desk" })).toBeTruthy();
+    expect(screen.queryByText(/no sound from your microphone reached it/)).toBeNull();
+  });
+
+  it("asks for a reload when the stack changed between loading the page and /start", async () => {
+    mockApi({
+      "GET /api/try/abc123": () => json(200, INFO),
+      "GET /api/try/abc123/board": () => json(200, bookings()),
+      "GET /healthz": () => json(200, { ok: true }),
+      "POST /api/try/abc123/start": () =>
+        json(200, { stack: "own", max_call_seconds: 120, url: "https://voice.example.test", token: "tok.sig" }),
+    });
+    renderAt("/b/abc123/try");
+    await screen.findByText("Ramesh G.");
+    fireEvent.click(screen.getByRole("button", { name: "Talk to your front desk" }));
+    expect(await screen.findByText(/Reload the page and try again/)).toBeTruthy();
+    expect(startCallMock).not.toHaveBeenCalled();
+    expect(startOwnMock).not.toHaveBeenCalled();
   });
 
   it("says the microphone wasn't heard when the call ends by itself before the caller spoke", async () => {
