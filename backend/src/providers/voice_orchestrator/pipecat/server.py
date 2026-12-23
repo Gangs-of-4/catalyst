@@ -8,6 +8,9 @@ A call needs the signed call token that `POST /api/try/{public_id}/start` gives 
 (contracts.md §6.3, issue #85): the business and the time limit come from the token, never from the
 browser, and each token starts one call. `VOICE_LOCAL=1` also lets the local test page name a
 business itself, but only on the local SQLite database.
+
+**Run it as one process with one worker.** Used tokens are remembered in this process's memory, so
+a second worker, or a restart, could accept a token again within its minute (contracts.md §6.3).
 """
 
 import asyncio
@@ -48,15 +51,25 @@ logger.remove()
 logger.add(sys.stderr, level="ERROR", format="{time:HH:mm:ss} {level} {name}:{line}")
 
 app = FastAPI(title="Catalyst voice service", docs_url=None, redoc_url=None, openapi_url=None)
-# The web app calls /offer from its own origin. Only the origins listed here may; none by default.
-_origins = [o.strip().rstrip("/") for o in env("VOICE_ALLOWED_ORIGINS").split(",") if o.strip()]
-if _origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_origins,
-        allow_methods=["POST"],
-        allow_headers=["Content-Type"],
-    )
+
+
+def allowed_origins() -> list[str]:
+    """`VOICE_ALLOWED_ORIGINS`, comma-separated: the web app origins that may call /offer."""
+    return [o.strip().rstrip("/") for o in env("VOICE_ALLOWED_ORIGINS").split(",") if o.strip()]
+
+
+def add_cors(target: FastAPI, origins: list[str]) -> None:
+    """Let only `origins` call /offer from a browser. None by default."""
+    if origins:
+        target.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["POST"],
+            allow_headers=["Content-Type"],
+        )
+
+
+add_cors(app, allowed_origins())
 _webrtc = SmallWebRTCRequestHandler()
 _calls: set[asyncio.Task] = set()
 _connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
@@ -113,7 +126,8 @@ def _who(body: Offer) -> Who:
         public_id=claims["public_id"],
         tenant_id=claims["tid"],
         call_id=claims["call_id"],
-        max_seconds=claims["max_s"],
+        # The service's own cap as well: a mis-issued token can't make a call run on and on.
+        max_seconds=min(claims["max_s"], _number("VOICE_MAX_CALL_SECONDS", MAX_CALL_SECONDS)),
     )
 
 

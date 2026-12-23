@@ -2,7 +2,7 @@
 // jsdom has no WebRTC, so the peer connection, the microphone and the audio element are fakes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CallCancelled, type CallEvents, MicBlockedError, startOwnCall } from "./voice";
+import { CallCancelled, type CallEvents, MicBlockedError, safeVoiceUrl, startOwnCall } from "./voice";
 
 class FakePeer extends EventTarget {
   static last: FakePeer;
@@ -231,6 +231,40 @@ describe("startOwnCall", () => {
     );
     expect(FakePeer.last.closed).toBe(true);
     expect(ev.onEnded).not.toHaveBeenCalled();
+  });
+
+  it("only calls a voice service over https, or http on this computer", async () => {
+    expect(safeVoiceUrl("https://voice.example.test/")).toBe("https://voice.example.test");
+    expect(safeVoiceUrl("http://localhost:7861")).toBe("http://localhost:7861");
+    expect(safeVoiceUrl("http://127.0.0.1:7861/")).toBe("http://127.0.0.1:7861");
+    expect(safeVoiceUrl("http://voice.example.test")).toBeNull();
+    expect(safeVoiceUrl("javascript:alert(1)")).toBeNull();
+    expect(safeVoiceUrl("not a url")).toBeNull();
+    await expect(startOwnCall("http://voice.example.test", "t", events())).rejects.toThrow("isn't set up");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("resumes a suspended audio context, as Safari starts it", async () => {
+    const resume = vi.fn(async () => {});
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        state = "suspended";
+        resume = resume;
+        createAnalyser() {
+          return { fftSize: 0, getByteTimeDomainData() {} };
+        }
+        createMediaStreamSource() {
+          return { connect() {} };
+        }
+        close() {
+          return Promise.resolve();
+        }
+      },
+    );
+    const call = await startOwnCall("https://voice.example.test", "t", events());
+    expect(resume).toHaveBeenCalled();
+    call.stop();
   });
 
   it("never starts when already cancelled", async () => {

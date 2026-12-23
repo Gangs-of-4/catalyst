@@ -8,6 +8,7 @@ leave this module.
 import time
 from collections.abc import Iterator
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -49,9 +50,22 @@ def voice_service_url() -> str:
     return env("VOICE_SERVICE_URL").rstrip("/")
 
 
+def safe_service_url(url: str) -> bool:
+    """https, or http only on this computer: the web page can't call anything else (mixed content).
+    The page checks it too (`safeVoiceUrl`); checking here first means a wrong address never uses up
+    a daily call (review on #102)."""
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    local = u.hostname in ("localhost", "127.0.0.1", "::1")
+    return bool(u.hostname) and (u.scheme == "https" or (u.scheme == "http" and local))
+
+
 def own_stack_ready() -> bool:
-    """Both settings our own voice stack needs: where the service is, and the token secret."""
-    return bool(voice_service_url()) and call_token.configured()
+    """Both settings our own voice stack needs: where the service is (a safe address), and the
+    token secret."""
+    return safe_service_url(voice_service_url()) and call_token.configured()
 
 
 HEALTH_TTL_S = 30  # how long the voice service's last answer is trusted
