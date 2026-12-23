@@ -165,12 +165,48 @@ def test_a_flaky_part_gives_up_on_its_second_error_in_20_seconds(failing, monkey
     assert running.gives_up(error(brain, ErrorCategory.SERVER))
 
 
-def test_errors_about_the_request_never_give_up(failing):
+def test_content_filtered_never_gives_up(failing):
     running, *_ = failing
     part = Part()
     for _ in range(3):
         assert not running.gives_up(error(part, ErrorCategory.CONTENT_FILTERED))
-        assert not running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+
+
+def test_repeated_rate_limits_give_up(failing, monkeypatch):
+    """A 429 on every request (a plan limit) must not leave the caller waiting out the cap."""
+    running, *_ = failing
+    part = Part()
+    monkeypatch.setattr(pl.time, "monotonic", lambda: 50.0)
+    assert not running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+    assert running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+
+
+def test_errors_with_no_part_never_add_up(failing):
+    running, *_ = failing
+    for _ in range(3):
+        assert not running.gives_up(error(None, ErrorCategory.SERVER))
+    assert running.gives_up(error(None, fatal=True))  # fatal still ends it
+
+
+def test_a_callback_that_fails_is_logged_and_the_team_told(failing, monkeypatch):
+    running, call, worker, out = failing
+    monkeypatch.setattr(apology, "load", lambda voice, kind: None)
+    told = []
+    monkeypatch.setattr(health, "team_alert", lambda kind, text, *_: told.append((kind, text)) or 0)
+
+    def broken(*_):
+        raise RuntimeError("database down")
+
+    call.run_tool = broken
+
+    async def go():
+        await running.fail_over("voice")
+        await asyncio.gather(*pl._alerts)
+
+    asyncio.run(go())
+    assert worker.cancelled == 1
+    lost = [text for kind, text in told if kind == "callback_not_saved"]
+    assert len(lost) == 1 and "own-test" in lost[0]
 
 
 def test_fatal_or_unusable_still_gives_up(failing):
@@ -203,13 +239,26 @@ def test_a_broken_part_no_longer_hangs_up_in_silence(conn):
     assert isinstance(running.audio_out, Out)
 
 
-def test_health_reports_sarvam_and_credit(monkeypatch):
+def test_health_reports_sarvam_credit_and_the_recordings(monkeypatch):
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(health, "_last_failure", 0.0)
     monkeypatch.setattr(server, "_credit", "low")
+    monkeypatch.setattr(server, "_credit_checked", True)
+    monkeypatch.setattr(apology, "ready", lambda: False)
     body = TestClient(server.app).get("/healthz").json()
-    assert body["sarvam"] == "ok" and body["credit"] == "low"
+    assert body["sarvam"] == "ok" and body["credit"] == "low" and body["apology"] == "missing"
+
+
+def test_credit_is_worked_out_once_after_a_restart(conn, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(server, "_credit", "unknown")
+    monkeypatch.setattr(server, "_credit_checked", False)
+    monkeypatch.setenv("SARVAM_PREPAID_RUPEES", "1000")
+    monkeypatch.setenv("SARVAM_PREPAID_SINCE", "2000-01-01")
+    assert TestClient(server.app).get("/healthz").json()["credit"] == "ok"
+    assert server._credit_checked
 
 
 def test_each_call_counts_its_spend(conn, monkeypatch):

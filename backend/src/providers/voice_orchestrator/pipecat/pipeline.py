@@ -47,8 +47,14 @@ class ApologyFrame(OutputAudioRawFrame):
 
 # An error in one of these categories means the part won't work again in this call.
 GIVE_UP = {ErrorCategory.QUOTA, ErrorCategory.AUTHENTICATION, ErrorCategory.AUTHORIZATION}
-# These can pass; the same part failing this often this quickly means it won't.
-FLAKY = {ErrorCategory.SERVER, ErrorCategory.CONNECTIVITY, ErrorCategory.UNKNOWN}
+# These can pass; the same part failing this often this quickly means it won't. A 429 on every
+# request (a plan limit) counts too: otherwise the caller waits out the call cap (review on #97).
+FLAKY = {
+    ErrorCategory.SERVER,
+    ErrorCategory.CONNECTIVITY,
+    ErrorCategory.UNKNOWN,
+    ErrorCategory.RATE_LIMIT,
+}
 FLAKY_LIMIT, FLAKY_WINDOW_S = 2, 20.0
 _alerts: set[asyncio.Task] = set()  # alerts still being sent after their call ended
 
@@ -73,6 +79,8 @@ class RunningCall:
         category = getattr(frame, "category", None)
         if category in GIVE_UP:
             return True
+        if processor is None:  # no part to blame: unrelated errors mustn't add up to a failover
+            return False
         if category in FLAKY or category is None:
             now = time.monotonic()
             seen = [t for t in self._errors.get(id(processor), []) if now - t < FLAKY_WINDOW_S]
@@ -112,7 +120,21 @@ class RunningCall:
         elif not pcm:
             log.error("voice: no apology recording; run the apology script (#86)")
         if callback is not None:
-            await asyncio.gather(callback, return_exceptions=True)
+            (saved,) = await asyncio.gather(callback, return_exceptions=True)
+            if isinstance(saved, BaseException):  # the recording already promised a callback
+                log.error(
+                    "voice: call %s callback not saved: %s", self.call.call_id, type(saved).__name__
+                )
+                lost = asyncio.create_task(
+                    asyncio.to_thread(
+                        health.team_alert,
+                        "callback_not_saved",
+                        f"Catalyst voice: call {self.call.call_id} lost its {what}, and its urgent"
+                        " callback could NOT be saved. Find the caller in the call log and ring back.",
+                    )
+                )
+                _alerts.add(lost)
+                lost.add_done_callback(_alerts.discard)
         # The team's alert can take seconds (WhatsApp): never keep the caller on the line for it.
         alert = asyncio.create_task(
             asyncio.to_thread(health.sarvam_failed, what, self.call.call_id)

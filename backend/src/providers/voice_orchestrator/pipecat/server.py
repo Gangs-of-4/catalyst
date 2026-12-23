@@ -36,7 +36,7 @@ from ....agents.voice_call import UnknownBusiness, VoiceCall
 from ....core import call_token, db
 from ....core.config import env
 from ....core.log import log
-from . import health
+from . import apology, health
 from .pipeline import RATE_IN, RATE_OUT, RunningCall, build
 
 MAX_CALL_SECONDS = 180
@@ -63,6 +63,7 @@ _calls: set[asyncio.Task] = set()
 _connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
 _used: dict[str, int] = {}  # call ids already started, until their token expires: one call each
 _credit = "unknown"  # Sarvam credit by our own count, after the last call: ok, low or unknown
+_credit_checked = False  # worked out once after a start, so a restart doesn't read "unknown"
 
 
 class Offer(BaseModel):
@@ -130,9 +131,34 @@ def _local() -> bool:
 
 @app.get("/healthz")
 async def healthz() -> dict:
-    """Also read by the backend before a call (issue #86): `sarvam` is `failing` after a recent
-    failure, and `credit` is `low` when our count says the prepaid balance is nearly spent."""
-    return {"ok": True, "calls": len(_calls), "sarvam": health.status(), "credit": _credit}
+    """Also read by the backend before a call (issue #86):
+    - `sarvam`: `failing` for 10 minutes after a failure, then `ok` again by itself;
+    - `credit`: `low` when our count says the prepaid balance is nearly spent (worked out once
+      after a restart, then after every call);
+    - `apology`: `missing` until the recordings are committed: don't go live without them."""
+    global _credit, _credit_checked
+    if not _credit_checked:
+        _credit_checked = True
+        _credit = await asyncio.to_thread(_credit_now)
+    return {
+        "ok": True,
+        "calls": len(_calls),
+        "sarvam": health.status(),
+        "credit": _credit,
+        "apology": "ok" if apology.ready() else "missing",
+    }
+
+
+def _credit_now() -> str:
+    try:
+        everyone = db.connect_unchecked()
+        try:
+            return health.check_credit(everyone)
+        finally:
+            everyone.close()
+    except Exception as e:  # the health check must answer even if the database doesn't
+        log.error("voice: credit not checked: %s", type(e).__name__)
+        return "unknown"
 
 
 @app.get("/")
@@ -209,7 +235,7 @@ async def _save(running: RunningCall) -> None:
 
 def _spend(call: VoiceCall, rupees: float) -> None:
     """Count what the call cost, and tell the team if the prepaid credit is running low."""
-    global _credit
+    global _credit, _credit_checked
     if not call.started:
         return
     try:
@@ -223,6 +249,7 @@ def _spend(call: VoiceCall, rupees: float) -> None:
             _credit = health.check_credit(everyone)
         finally:
             everyone.close()
+        _credit_checked = True
     except Exception as e:  # counting must never break the service
         log.error("voice: call %s spend not counted: %s", call.call_id, type(e).__name__)
 

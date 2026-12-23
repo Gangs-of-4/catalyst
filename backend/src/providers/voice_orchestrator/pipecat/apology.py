@@ -51,6 +51,11 @@ def load(voice: str, kind: str = "callback") -> bytes | None:
         return None
 
 
+def ready() -> bool:
+    """All four recordings are there and in the call's format."""
+    return all(load(voice, kind) for voice in VOICES for kind in LINES)
+
+
 def seconds(pcm: bytes) -> float:
     return len(pcm) / (2 * RATE)
 

@@ -162,6 +162,17 @@ def test_the_recording_loads_only_in_the_calls_format(tmp_path, monkeypatch):
     assert apology.path("male", "nonsense").name == "apology_callback_male.wav"
 
 
+def test_ready_needs_all_four_recordings(tmp_path, monkeypatch):
+    monkeypatch.setattr(apology, "HERE", tmp_path)
+    assert not apology.ready()
+    for voice in apology.VOICES:
+        for kind in apology.LINES:
+            apology.path(voice, kind).write_bytes(wav())
+    assert apology.ready()
+    apology.path("male", "retry").unlink()
+    assert not apology.ready()
+
+
 def test_the_lines_name_no_business_type_and_only_one_promises_a_call():
     for line in apology.LINES.values():
         assert "clinic" not in line.lower() and "doctor" not in line.lower()
