@@ -36,6 +36,7 @@ from ....agents.voice_call import UnknownBusiness, VoiceCall
 from ....core import call_token, db
 from ....core.config import env
 from ....core.log import log
+from . import health
 from .pipeline import RATE_IN, RATE_OUT, RunningCall, build
 
 MAX_CALL_SECONDS = 180
@@ -61,6 +62,7 @@ _webrtc = SmallWebRTCRequestHandler()
 _calls: set[asyncio.Task] = set()
 _connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
 _used: dict[str, int] = {}  # call ids already started, until their token expires: one call each
+_credit = "unknown"  # Sarvam credit by our own count, after the last call: ok, low or unknown
 
 
 class Offer(BaseModel):
@@ -127,7 +129,9 @@ def _local() -> bool:
 
 @app.get("/healthz")
 async def healthz() -> dict:
-    return {"ok": True, "calls": len(_calls)}
+    """Also read by the backend before a call (issue #86): `sarvam` is `failing` after a recent
+    failure, and `credit` is `low` when our count says the prepaid balance is nearly spent."""
+    return {"ok": True, "calls": len(_calls), "sarvam": health.status(), "credit": _credit}
 
 
 @app.get("/")
@@ -201,6 +205,26 @@ async def _save(running: RunningCall) -> None:
             )
 
 
+def _spend(call: VoiceCall, rupees: float) -> None:
+    """Count what the call cost, and tell the team if the prepaid credit is running low."""
+    global _credit
+    if not call.started:
+        return
+    try:
+        conn = db.connect().for_tenant(call.tenant_id)
+        try:
+            health.record_spend(conn, call.call_id, rupees)
+        finally:
+            conn.close()
+        everyone = db.connect_unchecked()  # the credit is the team's, across every business
+        try:
+            _credit = health.check_credit(everyone)
+        finally:
+            everyone.close()
+    except Exception as e:  # counting must never break the service
+        log.error("voice: call %s spend not counted: %s", call.call_id, type(e).__name__)
+
+
 async def _run(
     call: VoiceCall, connection: SmallWebRTCConnection, key: str, max_seconds: int
 ) -> None:
@@ -235,6 +259,7 @@ async def _run(
     finally:
         limit.cancel()
         await _save(running)
+        await asyncio.to_thread(_spend, call, running.usage.cost()["total"])
         log.info(
             "voice: call %s ended after %.1f min, Rs %.2f, %d errors, %d blocked",
             call.call_id,

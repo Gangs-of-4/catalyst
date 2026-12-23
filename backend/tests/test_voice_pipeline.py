@@ -245,7 +245,12 @@ def client(monkeypatch):
 
 
 def test_no_calls_unless_local_is_switched_on(client):
-    assert client.get("/healthz").json() == {"ok": True, "calls": 0}
+    assert client.get("/healthz").json() == {
+        "ok": True,
+        "calls": 0,
+        "sarvam": "ok",
+        "credit": "unknown",
+    }
     assert client.post("/offer", json=OFFER).status_code == 403
     assert client.get("/").status_code == 404
 

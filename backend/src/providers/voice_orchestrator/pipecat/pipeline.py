@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import FunctionCallResultProperties, TTSSpeakFrame
+from pipecat.frames.frames import FunctionCallResultProperties, OutputAudioRawFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -26,6 +26,7 @@ from ....agents.listening import HOLD_S, speakable
 from ....agents.tools import FAILOVER
 from ....agents.voice_call import VoiceCall
 from ....core.log import log
+from . import apology, health
 from .late_results import LATE_WAIT_S, LateResults, PatientLLM
 from .spoken_guard import SpokenGuard
 from .turns import PatientTurnStop, last_exchange
@@ -42,10 +43,49 @@ class RunningCall:
     worker: PipelineWorker
     usage: Usage
     context: LLMContext
+    audio_out: FrameProcessor | None = None  # the transport's output: the apology goes straight in
     ended_reason: str = ""  # the first reason wins; Vapi's words, so the desk reads one vocabulary
+    failing_over: bool = False
 
     def ended(self, reason: str) -> None:
         self.ended_reason = self.ended_reason or reason
+
+    async def fail_over(self, what: str) -> None:
+        """A Sarvam part stopped working: never leave the caller in silence (task V7, #86).
+
+        The recorded apology goes straight to the output (Sarvam can't speak it now), an urgent
+        callback is logged so a person rings back, the team is told, and the call ends. Once."""
+        if self.failing_over:
+            return
+        self.failing_over = True
+        self.ended("voice-service-error")
+        log.error("voice: call %s lost its %s, failing over", self.call.call_id, what)
+        callback = asyncio.create_task(asyncio.to_thread(self._callback, what))
+        pcm = apology.load(self.call.voice)
+        if pcm and self.audio_out is not None:
+            try:
+                await self.audio_out.queue_frame(OutputAudioRawFrame(pcm, RATE_OUT, 1))
+                await asyncio.sleep(apology.seconds(pcm) + 0.5)
+            except Exception as e:  # the type only. The callback still goes ahead
+                log.error(
+                    "voice: call %s apology not played: %s", self.call.call_id, type(e).__name__
+                )
+        elif not pcm:
+            log.error("voice: no apology recording; run the apology script (#86)")
+        await asyncio.gather(callback, return_exceptions=True)
+        await asyncio.to_thread(health.sarvam_failed, what, self.call.call_id)
+        await self.worker.cancel()
+
+    def _callback(self, what: str) -> None:
+        self.call.run_tool(
+            f"{self.call.call_id}:service-down",
+            "create_callback",
+            {
+                "reason": "failover",
+                "urgent": True,
+                "note": f"The voice service lost its {what} during this call. Please call back.",
+            },
+        )
 
     async def greet(self) -> None:
         await self.worker.queue_frame(TTSSpeakFrame(self.call.greeting, append_to_context=True))
@@ -119,6 +159,19 @@ def _schemas(call: VoiceCall) -> ToolsSchema:
     )
 
 
+def _part(processor) -> str:
+    """Which part broke, in plain words for the team's alert."""
+    name = type(processor).__name__ if processor is not None else ""
+    for key, word in (
+        ("STT", "ear (speech to text)"),
+        ("LLM", "brain (language model)"),
+        ("TTS", "voice (text to speech)"),
+    ):
+        if key in name:
+            return word
+    return "service"
+
+
 def build(
     call: VoiceCall, audio_in: FrameProcessor, audio_out: FrameProcessor, api_key: str
 ) -> RunningCall:
@@ -156,17 +209,17 @@ def build(
         ),
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
         observers=[usage],
-        # A dead voice or ear hangs up at once: END waits for speech that will never come. Task V7
-        # (#86) replaces this with a spoken apology.
-        processor_unusable_policy=ProcessorUnusablePolicy.CANCEL,
+        # A dead ear, brain or voice is ours to handle (`fail_over`): END would wait for speech that
+        # will never come, and CANCEL would hang up in silence.
+        processor_unusable_policy=ProcessorUnusablePolicy.CONTINUE,
     )
 
-    running = RunningCall(call, worker, usage, context)
+    running = RunningCall(call, worker, usage, context, audio_out=audio_out)
 
     @worker.event_handler("on_pipeline_error")
     async def failed(_worker, frame):
-        if frame.processor and not frame.processor.is_usable:
-            running.ended("voice-service-error")
+        if frame.fatal or (frame.processor and not frame.processor.is_usable):
+            await running.fail_over(_part(frame.processor))
 
     async def tool(params):
         if params.function_name == "end_call":
