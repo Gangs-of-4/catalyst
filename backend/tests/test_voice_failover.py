@@ -68,7 +68,14 @@ def test_the_caller_hears_the_apology_and_a_person_calls_back(failing, monkeypat
     monkeypatch.setattr(
         apology, "load", lambda voice, kind: kinds.append(kind) or b"\x00\x01" * 2400
     )
-    asyncio.run(running.fail_over("voice (text to speech)"))
+
+    async def go():
+        await running.fail_over("voice (text to speech)")
+        await asyncio.gather(
+            *pl._alerts
+        )  # sent in the background: let it land before the loop ends
+
+    asyncio.run(go())
     (frame,) = out.played
     assert isinstance(frame, OutputAudioRawFrame) and frame.sample_rate == pl.RATE_OUT
     assert frame.interruptible is False  # the caller talking over it can't cut it off
