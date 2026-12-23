@@ -1,6 +1,6 @@
 # `backend/src/providers/voice_orchestrator/`
 
-**Purpose.** `VoiceOrchestrator` interface: managed platform (pilot, if ADR-0029 is accepted) or Pipecat (long-term).
+**Purpose.** Runs the call. Today: `vapi.py`, live for every business. Next: our own stack in `pipecat/` (ADR-0040). Design, settings and tasks: `context/voice-stack.md`.
 
 **`pipecat/`: our own voice stack (ADR-0040), not live.** Pipecat runs the call; Sarvam hears, thinks and speaks. It is a second process next to the API and never runs on Vercel.
 

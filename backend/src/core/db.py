@@ -37,6 +37,7 @@ TENANT_TABLES = {
     "events",
     "feedback",
     "activity",
+    "voice_stacks",
 }
 _COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 _LITERALS = re.compile(r"'(?:[^']|'')*'")
@@ -69,6 +70,13 @@ CREATE TABLE IF NOT EXISTS tenant_whatsapp_numbers (
   tenant_id TEXT NOT NULL REFERENCES tenants(id)
 );
 CREATE INDEX IF NOT EXISTS tenant_whatsapp_numbers_tenant ON tenant_whatsapp_numbers (tenant_id);
+-- Which voice stack runs a business's calls (ADR-0040, issue #85): 'vapi' or 'own'. No row = vapi.
+-- Its own table, so the team's switch and an owner's settings save never overwrite each other.
+CREATE TABLE IF NOT EXISTS voice_stacks (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+  stack TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id),
