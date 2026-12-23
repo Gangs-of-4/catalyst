@@ -2,9 +2,18 @@ import * as React from "react";
 
 import { ApiError } from "@/lib/api";
 import { recentlyHealthy, waitForBackend } from "@/lib/health";
-import { CallCancelled, loadVoice, requestMicrophone, startCall, type CallRole, type VoiceCall } from "@/lib/voice";
+import {
+  CallCancelled,
+  loadVoice,
+  requestMicrophone,
+  startCall,
+  startOwnCall,
+  type CallEvents,
+  type CallRole,
+  type VoiceCall,
+} from "@/lib/voice";
 
-import { startCheck, type TryInfo } from "./api";
+import { startCheck, type StartResult, type TryInfo } from "./api";
 
 export type CallState = "idle" | "waking" | "checking" | "connecting" | "live" | "ending";
 
@@ -20,7 +29,7 @@ export type Line = { id: number; role: CallRole; text: string };
 const DEFAULT_MAX_SECONDS = 180;
 const NO_AUDIO = "The call connected, but no sound from your microphone reached it. Check the microphone chosen for this site (the lock icon next to the address), close other apps using it, and try again.";
 
-/** One web call to this business's assistant: the cap check, then the voice SDK. */
+/** One web call to this business's assistant: the cap check, then Vapi or our own voice service. */
 export function useCall(info: TryInfo | null, onCallEnded: () => void) {
   const [state, setState] = React.useState<CallState>("idle");
   const [speaking, setSpeaking] = React.useState<CallRole | null>(null);
@@ -75,7 +84,9 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
   }, []);
 
   const start = React.useCallback(async () => {
-    if (!info?.voice || state !== "idle") return;
+    const voice = info?.voice;
+    if (!info || !voice || state !== "idle") return;
+    const own = voice.stack === "own";
     const ctrl = new AbortController();
     pendingRef.current = ctrl;
     const cancelled = () => ctrl.signal.aborted;
@@ -115,19 +126,23 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
       return;
     }
     // The voice library next, also before /start: a library that won't load mustn't use up a call.
-    try {
-      await loadVoice();
-    } catch (err) {
-      if (cancelled()) return;
-      setState("idle");
-      setProblem({ kind: "other", message: err instanceof Error ? err.message : "The voice library didn't load." });
-      return;
+    // Our own stack needs no library: the browser's WebRTC does it.
+    if (!own) {
+      try {
+        await loadVoice();
+      } catch (err) {
+        if (cancelled()) return;
+        setState("idle");
+        setProblem({ kind: "other", message: err instanceof Error ? err.message : "The voice library didn't load." });
+        return;
+      }
     }
     if (cancelled()) return;
+    let started: StartResult;
     try {
-      const { max_call_seconds } = await startCheck(info.public_id);
+      started = await startCheck(info.public_id);
       if (cancelled()) return;
-      setMaxSeconds(max_call_seconds || DEFAULT_MAX_SECONDS);
+      setMaxSeconds(started.max_call_seconds || DEFAULT_MAX_SECONDS);
     } catch (err) {
       if (cancelled()) return;
       setState("idle");
@@ -139,9 +154,14 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
       return;
     }
     if (cancelled()) return;
+    // The page and /start must agree on the stack: a switch in between would start the wrong call.
+    if ((started.stack === "own") !== own) {
+      setState("idle");
+      setProblem({ kind: "voice", message: "This business's voice agent just changed. Reload the page and try again." });
+      return;
+    }
     setState("connecting");
-    try {
-      const call = await startCall(info.voice.public_key, info.voice.assistant_id, {
+    const events: CallEvents = {
         onLive: () => setState("live"),
         onEnded: finish,
         onSpeaking: setSpeaking,
@@ -155,7 +175,18 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
           setProblem({ kind: "other", message });
           finish();
         },
-      }, ctrl.signal);
+        onCallerHeard: () => {
+          heardCallerRef.current = true;
+        },
+    };
+    try {
+      const call =
+        started.stack === "own"
+          ? await startOwnCall(started.url, started.token, events, ctrl.signal)
+          : voice.stack !== "own"
+            ? await startCall(voice.public_key, voice.assistant_id, events, ctrl.signal)
+            : null;
+      if (!call) return;
       if (cancelled()) {
         call.stop(); // belt and braces: never keep a call the page no longer wants
         return;
