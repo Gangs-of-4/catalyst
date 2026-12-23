@@ -315,7 +315,6 @@ export async function startOwnCall(
       }
     } else if (state === "failed") {
       // Not a hang-up: say so, before or after it went live (review on #95).
-      // Not a hang-up: say so, before or after it went live (review on #95).
       end(
         live
           ? "The call dropped. Check your internet and call again."
