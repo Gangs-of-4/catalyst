@@ -2,7 +2,7 @@
 
 **Status:** Draft, proposed by Abhishek on 2026-12-22. It becomes the current focus only after the team agrees on PR #70. This line changes to "Agreed by the team on PR #70, <date>" just before that PR merges.
 
-**Goal.** At the end of this week the product is **pilot-ready**. All the code the north star needs is built and tested on web calls. The [go-live blockers](#go-live-blockers) list everything that must still be done before a real clinic goes live. Most of it is outside our code: the phone number, Meta verification, the mentor's review and the clinic's baseline week. It also includes Postgres RLS (D-7), if it doesn't fit this week, and the data residency decision.
+**Goal.** At the end of this week the product is **pilot-ready on Vapi**. The code the north star needs is built and tested on web calls, except our own voice stack: V1–V4 land this week, and V5–V8 (server, web app, never silent, switch) follow, as listed in the go-live blockers. The [go-live blockers](#go-live-blockers) list everything that must still be done before a real clinic goes live. Most of it is outside our code: the phone number, Meta verification, the mentor's review and the clinic's baseline week. It also includes Postgres RLS (D-7), if it doesn't fit this week, and the data residency decision.
 
 **This is not the full north star.** The MVP is done when the pilot clinic runs on its real number for one week (`mvp.md`). That can't happen this week. It needs things we don't control:
 
