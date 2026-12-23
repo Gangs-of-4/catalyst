@@ -56,10 +56,12 @@ def service(monkeypatch):
         assert url == URL + "/healthz" and timeout <= 2
         if state["body"] is None:
             raise httpx.ConnectError("down")
-        return httpx.Response(200, json=state["body"], request=httpx.Request("GET", url))
+        status = state.get("status", 200)
+        return httpx.Response(status, json=state["body"], request=httpx.Request("GET", url))
 
     monkeypatch.setattr(try_page.httpx, "get", get)
     monkeypatch.setitem(try_page._health, "at", float("-inf"))
+    monkeypatch.setitem(try_page._health, "up", None)
     return state
 
 
@@ -249,6 +251,47 @@ def test_calls_go_to_vapi_while_our_service_is_down(client, isolated, service, b
     started = client.post(f"/api/try/{DEMO}/start").json()
     assert started["stack"] == "vapi" and started["assistant_id"] == "asst-demo"
     assert "token" not in started
+
+
+def test_calls_come_back_to_our_stack_once_the_service_recovers(
+    client, isolated, service, monkeypatch
+):
+    own_with_vapi(isolated)
+    clock = [1000.0]
+    monkeypatch.setattr(try_page.time, "monotonic", lambda: clock[0])
+    service["body"] = {"ok": True, "calls": 0, "sarvam": "failing"}
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"
+    service["body"] = {"ok": True, "calls": 0, "sarvam": "ok"}  # cleared by itself after 10 min
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"  # still cached
+    clock[0] += try_page.HEALTH_TTL_S
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "own"
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, {"ok": False, "sarvam": "ok"}),  # answers, but says it isn't ok
+        (200, ["not", "a", "dict"]),
+        (503, {"ok": True, "sarvam": "ok"}),  # a non-200 never counts, whatever it says
+    ],
+)
+def test_only_a_clear_ok_answer_counts_as_up(client, isolated, service, status, body):
+    own_with_vapi(isolated)
+    service.update(status=status, body=body)
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"
+
+
+def test_an_outage_is_logged_once_not_per_call(client, isolated, service, monkeypatch, caplog):
+    own_with_vapi(isolated)
+    clock = [1000.0]
+    monkeypatch.setattr(try_page.time, "monotonic", lambda: clock[0])
+    client.post(f"/api/try/{DEMO}/start")  # healthy: the first answer sets the state
+    service["body"] = None
+    for _ in range(3):
+        clock[0] += try_page.HEALTH_TTL_S
+        client.post(f"/api/try/{DEMO}/start")
+    downs = [r for r in caplog.records if "voice service unavailable" in r.getMessage()]
+    assert len(downs) == 1
 
 
 def test_low_credit_alone_keeps_our_stack(client, isolated, service):

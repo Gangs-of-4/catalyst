@@ -55,30 +55,43 @@ def own_stack_ready() -> bool:
 
 
 HEALTH_TTL_S = 30  # how long the voice service's last answer is trusted
-_health: dict = {"at": float("-inf"), "body": None}
+_health: dict = {"at": float("-inf"), "body": None, "up": None}
+
+
+def _is_up(body: dict | None) -> bool:
+    return bool(body and body.get("ok") is True) and body.get("sarvam") != "failing"
 
 
 def voice_service_health() -> dict | None:
-    """The voice service's `/healthz` (`{ok, calls, sarvam, credit}`), or None when it doesn't
-    answer. Asked at most every 30 s, with a 2 s limit, so a down service never slows the page."""
+    """The voice service's `/healthz` (`{ok, calls, sarvam, credit, apology}`), or None when it
+    doesn't answer. Asked at most every 30 s, with a 2 s limit, so a down service never slows the
+    page; a failed answer is trusted for those 30 s too. Logged only when up/down changes."""
     now = time.monotonic()
     if now - _health["at"] < HEALTH_TTL_S:
         return _health["body"]
-    body = None
+    body, why = None, "answered"
     try:
         r = httpx.get(f"{voice_service_url()}/healthz", timeout=2)
-        if r.status_code == 200 and isinstance(r.json(), dict):
-            body = r.json()
+        data = r.json() if r.status_code == 200 else None
+        body = data if isinstance(data, dict) else None
+        why = f"HTTP {r.status_code}" if body is None else why
     except (httpx.HTTPError, ValueError) as e:
-        log.warning("try: voice service health check failed: %s", type(e).__name__)
-    _health.update(at=now, body=body)
+        why = type(e).__name__
+    up = _is_up(body)
+    if up != _health["up"] and _health["up"] is not None:
+        if up:
+            log.info("try: voice service is back, own-stack calls use it again")
+        else:
+            log.warning("try: voice service unavailable (%s), Vapi takes own-stack calls", why)
+    _health.update(at=now, body=body, up=up)
     return body
 
 
 def own_stack_up() -> bool:
-    """The voice service answers and Sarvam isn't failing (issue #86)."""
-    h = voice_service_health()
-    return bool(h and h.get("ok")) and h.get("sarvam") != "failing"
+    """The voice service answers `ok: true` and Sarvam isn't failing (issue #86). `failing` clears
+    by itself 10 minutes after a failure (the service's `health.FAILING_FOR_S`), so calls come back
+    to our stack without a restart."""
+    return _is_up(voice_service_health())
 
 
 def voice(conn: db.Conn, t: db.Row) -> dict | None:
@@ -95,10 +108,7 @@ def voice(conn: db.Conn, t: db.Row) -> dict | None:
             return None
         if own_stack_up():
             return {"stack": "own"}
-        backup = _vapi(conn, t)
-        log.warning(
-            "try: voice service unavailable, %s", "Vapi takes the call" if backup else "no call"
-        )
+        backup = _vapi(conn, t)  # logged once when the service went down, not per page
         return backup | {"fallback": True} if backup else None
     return _vapi(conn, t)
 
