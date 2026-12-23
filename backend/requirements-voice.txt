@@ -1,0 +1,4 @@
+# The voice service only (ADR-0040): backend/src/providers/voice_orchestrator/pipecat/.
+# Never add these to requirements.txt: Vercel installs that one, and Pipecat is large.
+-r requirements.txt
+pipecat-ai[sarvam,webrtc]==1.19.0

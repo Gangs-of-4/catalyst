@@ -193,7 +193,8 @@ def search(conn: db.Conn, query: str = "", limit: int = 10) -> list[dict]:
 def find(conn: db.Conn, spoken: str) -> dict:
     """The one active product a caller or the desk named. Never a different product instead.
 
-    Returns a product only for its exact name (case, spacing and punctuation aside). Anything else
+    Returns a product only for its exact name, alone or followed by its exact pack size (case,
+    spacing and punctuation aside). Anything else
     raises CatalogError UNKNOWN_PRODUCT with up to 3 `matches` for the agent to confirm with the
     caller ("Surgical gloves?"): names containing every spoken word, else run-together words, else
     close spellings. Medicines differ by one word ("Crocin" vs "Crocin Advance"), so even a single
@@ -207,6 +208,10 @@ def find(conn: db.Conn, spoken: str) -> dict:
             return public(exact)
         raise CatalogError("UNKNOWN_PRODUCT", f"{exact['name']} isn't available right now.")
     products = list_products(conn)  # read once per lookup: this is on the live call path
+    # "Surgical gloves, Box of 100" is how our own tools write a product, so the agent says it back.
+    full = [p for p in products if name_key(f"{p['name']} {p['pack_size']}") == key]
+    if len(full) == 1:
+        return full[0]
     words = key.split()
     fits = _word_matches(products, words) or _joined_matches(products, words)
     if fits:  # never assumed, even when only one fits: the caller confirms the exact name

@@ -1,6 +1,8 @@
-"""One row per call: flags raised by tools, outcome and report from the end-of-call message (C10)."""
+"""One row per call: flags raised by tools, outcome and report when the call ends (C10)."""
 
 import json
+import re
+from dataclasses import dataclass
 
 from .. import analytics
 from ..core import db, tenancy
@@ -61,30 +63,46 @@ def _transcript(message: dict) -> tuple[str, list[str], list[str]]:
     return (transcript if isinstance(transcript, str) else json.dumps(transcript)), assistant, user
 
 
-def _catalogue_terms(conn: db.Conn) -> tuple[list[str], bool]:
+_UP_TO_STRENGTH = re.compile(r"[^\W\d].*?\d\s*(mg|ml|mcg)\b(?=.*\w)", re.IGNORECASE)
+
+
+def catalogue_terms(conn: db.Conn) -> tuple[list[str], bool]:
     """(product names and pack sizes the agent may say, whether this business sells products)."""
     t = tenancy.get(conn, conn.tid)
     if t is None or "orders" not in loader.modules(t["template"]):
         return [], False
     products = catalog.list_products(conn, include_inactive=True)
-    return [x for p in products for x in (p["name"], p["pack_size"])], True
+    terms = [x for p in products for x in (p["name"], p["pack_size"])]
+    # "Paracetamol 500 mg" for "Paracetamol 500 mg tablets": people leave out the last word. Only
+    # naming it is excused; advice about it is still caught.
+    short = (_UP_TO_STRENGTH.match(p["name"]) for p in products)
+    return terms + [m[0] for m in short if m], True
 
 
-def end_of_call(conn: db.Conn, message: dict) -> str | None:
-    call = message.get("call") or {}
-    call_id = call.get("id")
-    if not call_id:
-        return None
+@dataclass
+class Report:
+    """A finished call, whichever voice stack ran it."""
+
+    transcript: str
+    assistant_lines: list[str]
+    user_spoke: bool
+    ended_reason: str | None = None
+    summary: str | None = None
+    recording_url: str | None = None
+    started_at: str | None = None  # None keeps the time of the first `touch`
+    ended_at: str | None = None  # None means now
+
+
+def finish(conn: db.Conn, call_id: str, r: Report) -> str:
+    """Save a finished call: transcript, outcome and the after-call safety scan. Returns the outcome.
+    A repeated report overwrites the first, and is counted once."""
     touch(conn, call_id)
-    transcript, assistant_lines, user_lines = _transcript(message)
-    artifact = message.get("artifact") or {}
-    analysis = message.get("analysis") or {}
-    hits = post_call.scan(assistant_lines, *_catalogue_terms(conn))
+    hits = post_call.scan(r.assistant_lines, *catalogue_terms(conn))
     row = conn.execute(
         "SELECT * FROM calls WHERE tenant_id = ? AND id = ?", (conn.tid, call_id)
     ).fetchone()
-    result = outcome(row, bool(user_lines) or "user:" in transcript.lower())
-    ended = message.get("endedAt") or call.get("endedAt") or db.stamp()
+    result = outcome(row, r.user_spoke)
+    ended = r.ended_at or db.stamp()
     with conn:
         first_report = (
             conn.execute(
@@ -99,10 +117,10 @@ def end_of_call(conn: db.Conn, message: dict) -> str | None:
             (
                 ended,
                 result,
-                message.get("endedReason") or call.get("endedReason"),
-                analysis.get("summary") or message.get("summary"),
-                transcript,
-                artifact.get("recordingUrl") or message.get("recordingUrl"),
+                r.ended_reason,
+                r.summary,
+                r.transcript,
+                r.recording_url,
                 int(bool(hits)),
                 json.dumps(hits, ensure_ascii=False) if hits else None,
                 conn.tid,
@@ -111,9 +129,34 @@ def end_of_call(conn: db.Conn, message: dict) -> str | None:
         )
         if first_report:  # a repeated report, even a simultaneous one, counts once
             analytics.record(conn, "call_ended", commit=False)
-        if message.get("startedAt"):
+        if r.started_at:
             conn.execute(
                 "UPDATE calls SET started_at = ? WHERE tenant_id = ? AND id = ?",
-                (message["startedAt"], conn.tid, call_id),
+                (r.started_at, conn.tid, call_id),
             )
     return result
+
+
+def end_of_call(conn: db.Conn, message: dict) -> str | None:
+    """Vapi's end-of-call report (contracts.md §1.10)."""
+    call = message.get("call") or {}
+    call_id = call.get("id")
+    if not call_id:
+        return None
+    transcript, assistant_lines, user_lines = _transcript(message)
+    artifact = message.get("artifact") or {}
+    analysis = message.get("analysis") or {}
+    return finish(
+        conn,
+        call_id,
+        Report(
+            transcript=transcript,
+            assistant_lines=assistant_lines,
+            user_spoke=bool(user_lines) or "user:" in transcript.lower(),
+            ended_reason=message.get("endedReason") or call.get("endedReason"),
+            summary=analysis.get("summary") or message.get("summary"),
+            recording_url=artifact.get("recordingUrl") or message.get("recordingUrl"),
+            started_at=message.get("startedAt"),
+            ended_at=message.get("endedAt") or call.get("endedAt"),
+        ),
+    )

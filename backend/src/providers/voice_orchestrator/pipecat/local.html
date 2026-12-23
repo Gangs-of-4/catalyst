@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Voice service: local test</title>
+<style>body{font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}button,select{font:inherit;padding:.5rem 1rem}</style>
+<h1>Talk to the agent</h1>
+<p>Local test page. Use invented names and numbers.</p>
+<label>Business <select id="who"><option value="demo-clinic">Clinic</option><option value="demo-wholesale">Wholesale</option></select></label>
+<button id="go">Call</button>
+<p id="state" role="status">Ready</p>
+<audio id="sound" autoplay></audio>
+<script>
+const $ = (id) => document.getElementById(id);
+let pc, mic;
+function stop(why) {
+  pc?.close();
+  mic?.getTracks().forEach((t) => t.stop());
+  pc = mic = null;
+  $("go").textContent = "Call";
+  $("state").textContent = why;
+}
+$("go").onclick = async () => {
+  if (pc) return stop("Call ended");
+  try {
+    $("state").textContent = "Connecting…";
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    pc = new RTCPeerConnection();
+    $("go").textContent = "Hang up";
+    pc.ontrack = (e) => ($("sound").srcObject = e.streams[0] ?? new MediaStream([e.track]));
+    pc.onconnectionstatechange = () => {
+      if (pc?.connectionState === "connected") $("state").textContent = "Connected. Speak now.";
+      else if (["failed", "disconnected", "closed"].includes(pc?.connectionState)) stop("Call ended");
+    };
+    pc.addTransceiver(mic.getAudioTracks()[0], { direction: "sendrecv" });
+    pc.createDataChannel("events");
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((done) => {
+      if (pc.iceGatheringState === "complete") return done();
+      pc.onicegatheringstatechange = () => pc?.iceGatheringState === "complete" && done();
+      setTimeout(done, 2000);
+    });
+    const r = await fetch("/offer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ business: $("who").value, sdp: pc.localDescription.sdp, type: "offer" }),
+    });
+    const body = await r.json();
+    if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : "The call was refused.");
+    await pc.setRemoteDescription(body);
+  } catch (e) {
+    stop(e.message);
+  }
+};
+</script>
+</html>
