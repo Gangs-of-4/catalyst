@@ -8,6 +8,8 @@
  * The template's section is chosen by its `modules`, never by its name (ADR-0033).
  */
 
+import { passwordProblem, validEmail } from "@/lib/account";
+
 export type Labels = Partial<Record<"resource" | "resource_plural" | "contact" | "booking" | "tenant", string>>;
 
 export type TemplateDefaults = {
@@ -61,7 +63,6 @@ export type SignupForm = {
 export type FieldErrors = Record<string, string>;
 
 export const MAX_INSTRUCTIONS = 500;
-export const MIN_PASSWORD = 8;
 export const MAX_HOURS_ROWS = 4;
 export const MAX_DOCTORS = 8;
 export const SLOT_CHOICES = [10, 15, 20, 30, 45, 60] as const;
@@ -69,7 +70,6 @@ export const SLOT_CHOICES = [10, 15, 20, 30, 45, 60] as const;
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 
 const DEFAULT_SESSIONS: [string, string][] = [["10:00", "18:00"]];
-const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const hasModule = (t: Pick<Template, "modules"> | undefined, m: string) => !!t?.modules.includes(m);
@@ -162,9 +162,10 @@ export function validate(form: SignupForm, template: Template | undefined): Fiel
   const { user, business: b } = form;
 
   if (user.name.trim().length < 2) e["user.name"] = "Please fill in your name.";
-  if (!EMAIL.test(user.email.trim())) e["user.email"] = "Enter an email like name@example.com.";
-  if (user.password.length < MIN_PASSWORD)
-    e["user.password"] = `Choose a password of at least ${MIN_PASSWORD} characters.`;
+  else if (user.name.trim().length > 80) e["user.name"] = "Name must be between 2 and 80 characters.";
+  if (!validEmail(user.email)) e["user.email"] = "Enter an email like name@example.com.";
+  const weak = passwordProblem(user.password, user.email);
+  if (weak) e["user.password"] = weak;
 
   if (!template) e["business.template"] = "Pick what kind of business you run.";
   if (b.name.trim().length < 2) e["business.name"] = "Please fill in your business name.";

@@ -1,7 +1,5 @@
 """Login, logout and "who am I" for business owners (contracts.md §6)."""
 
-import re
-
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
@@ -12,7 +10,7 @@ from .deps import cookie_secure, current_session, get_user_conn, require_csrf_he
 from .errors import ApiError
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_csrf_header)])
-EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+LOCKED = "Too many wrong passwords. Please wait 15 minutes and try again."
 
 
 def set_session_cookie(response: Response, request: Request, value: str) -> None:
@@ -37,12 +35,11 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
     conn = db.connect_unchecked()  # the email tells us which business; nothing is scoped yet
     try:
         cookie, uid, tid = accounts.login(conn, body.email, body.password)
+        accounts.logout(conn, request.cookies.get(accounts.COOKIE))  # the session this one replaces
         analytics.record(conn.for_tenant(tid), "login", uid)
         business = tenancy.get(conn, tid)
     except accounts.Locked:
-        raise ApiError(
-            429, "LOCKED", "Too many wrong passwords. Please wait 15 minutes and try again."
-        ) from None
+        raise ApiError(429, "LOCKED", LOCKED) from None
     except accounts.BadLogin:
         raise ApiError(401, "UNAUTHENTICATED", "That email or password is wrong.") from None
     finally:
@@ -82,56 +79,52 @@ def me(
 
 
 class ProfileUpdateIn(BaseModel):
-    name: str | None = None
-    current_password: str | None = None
-    new_password: str | None = None
+    name: str | None = Field(default=None, max_length=200)
+    current_password: str | None = Field(default=None, max_length=accounts.MAX_PASSWORD)
+    new_password: str | None = None  # accounts.password_problem checks it, length included
+
+
+def refused(field: str, message: str) -> ApiError:
+    return ApiError(422, "VALIDATION", message, {field: message})
+
+
+def confirm_failed(e: Exception, field: str, message: str) -> ApiError:
+    """The answer when a logged-in owner's password check failed: wrong, or locked."""
+    if isinstance(e, accounts.Locked):
+        return ApiError(429, "LOCKED", LOCKED)
+    return ApiError(401, "UNAUTHENTICATED", message, {field: message})
 
 
 @router.patch("/me")
 def update_profile(
     body: ProfileUpdateIn,
+    request: Request,
     session: accounts.Session = Depends(current_session),
     conn: db.Conn = Depends(get_user_conn),
 ) -> dict:
-    if body.new_password:
+    # Check everything before saving anything, so one wrong field never leaves the other half saved.
+    if body.name is not None:
+        try:
+            accounts.clean_name(body.name)
+        except ValueError as e:
+            raise refused("name", str(e)) from None
+    if body.new_password is not None:
         if not body.current_password:
-            raise ApiError(
-                422,
-                "VALIDATION",
-                "Current password is required to set a new password.",
-                {"current_password": "Enter your current password."},
-            )
-        if len(body.new_password) < accounts.MIN_PASSWORD:
-            raise ApiError(
-                422,
-                "VALIDATION",
-                f"Choose a password of at least {accounts.MIN_PASSWORD} characters.",
-                {
-                    "new_password": f"Choose a password of at least {accounts.MIN_PASSWORD} characters."
-                },
-            )
+            raise refused("current_password", "Enter your current password.")
         try:
             accounts.change_password(
-                conn, session.user_id, body.current_password, body.new_password
+                conn,
+                session.user_id,
+                body.current_password,
+                body.new_password,
+                request.cookies.get(accounts.COOKIE),
             )
-        except accounts.WrongPassword:
-            raise ApiError(
-                401,
-                "UNAUTHENTICATED",
-                "Current password is incorrect.",
-                {"current_password": "Current password is incorrect."},
-            ) from None
-
+        except accounts.BadPassword as e:
+            raise refused("new_password", str(e)) from None
+        except (accounts.WrongPassword, accounts.Locked) as e:
+            raise confirm_failed(e, "current_password", "Current password is incorrect.") from None
     if body.name is not None:
-        trimmed = body.name.strip()
-        if len(trimmed) < 2 or len(trimmed) > 80:
-            raise ApiError(
-                422,
-                "VALIDATION",
-                "Name must be between 2 and 80 characters.",
-                {"name": "Name must be between 2 and 80 characters."},
-            )
-        accounts.update_name(conn, session.user_id, trimmed)
+        accounts.update_name(conn, session.user_id, body.name)
 
     accounts.touch(conn, session.user_id)
     row = conn.execute(

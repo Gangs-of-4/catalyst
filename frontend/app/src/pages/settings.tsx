@@ -7,6 +7,7 @@ import { AppHeader } from "@/components/app-header";
 import { EmptyState } from "@/components/empty-state";
 import { Field } from "@/components/field";
 import { Fieldset } from "@/components/fieldset";
+import { PasswordInput } from "@/components/password-input";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,6 +27,7 @@ import { LeaveSection } from "@/features/settings/leave";
 import { check, type Form, formErrors, isDirty, MAX_DOCTORS, SLOT_CHOICES, toBody, toForm } from "@/features/settings/model";
 import { PairRows, TextRows } from "@/features/settings/rows";
 import { HoursEditor } from "@/features/signup/hours-editor";
+import { normalizeMobile } from "@/features/signup/model";
 import { WeekdayPicker } from "@/features/signup/weekday-picker";
 import { useActivityPing } from "@/hooks/use-activity-ping";
 import { ApiError } from "@/lib/api";
@@ -69,7 +71,7 @@ function UpdateOwnerWhatsappForm({
     setProblem(null);
 
     const newErrors: Record<string, string> = {};
-    if (!newNumber.trim()) {
+    if (!normalizeMobile(newNumber)) {
       newErrors.newNumber = "Enter your 10-digit Indian mobile number.";
     }
     if (!password) {
@@ -127,8 +129,7 @@ function UpdateOwnerWhatsappForm({
         />
       </Field>
       <Field label="Your account password" error={errors.password}>
-        <Input
-          type="password"
+        <PasswordInput
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"

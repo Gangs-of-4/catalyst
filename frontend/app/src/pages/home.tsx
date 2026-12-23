@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { AppHeader } from "@/components/app-header";
 import { EmptyState } from "@/components/empty-state";
 import { Field } from "@/components/field";
+import { PasswordInput } from "@/components/password-input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -18,15 +19,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { FeedbackButton } from "@/features/feedback/feedback-button";
 import { useActivityPing } from "@/hooks/use-activity-ping";
+import { PASSWORD_HINT, passwordProblem } from "@/lib/account";
 import { ApiError } from "@/lib/api";
 import { getMe, logout, updateProfile, type Me } from "@/lib/session";
 
 function EditAccountForm({
   currentName,
+  email,
   onClose,
   onSaved,
 }: {
   currentName: string;
+  email: string;
   onClose: () => void;
   onSaved: (newName: string) => void;
 }) {
@@ -44,15 +48,18 @@ function EditAccountForm({
     setProblem(null);
 
     const newErrors: Record<string, string> = {};
-    if (!name.trim()) {
-      newErrors.name = "Enter your name.";
+    if (name.trim().length < 2) {
+      newErrors.name = "Name must be between 2 and 80 characters.";
     }
-    if (newPassword || currentPassword) {
+    if (newPassword || currentPassword || confirmPassword) {
       if (!currentPassword) {
         newErrors.currentPassword = "Enter your current password.";
       }
-      if (newPassword.length < 8) {
-        newErrors.newPassword = "Password must be at least 8 characters.";
+      const weak = passwordProblem(newPassword, email);
+      if (weak) {
+        newErrors.newPassword = weak;
+      } else if (newPassword === currentPassword) {
+        newErrors.newPassword = "Choose a password that's different from your current one.";
       }
       if (newPassword !== confirmPassword) {
         newErrors.confirmPassword = "Passwords do not match.";
@@ -79,7 +86,7 @@ function EditAccountForm({
         return;
       }
       const res = await updateProfile(payload);
-      toast.success("Account updated.");
+      toast.success(newPassword ? "Password changed. Your other devices are logged out." : "Account updated.");
       onSaved(res.user.name);
       onClose();
     } catch (err: unknown) {
@@ -120,17 +127,15 @@ function EditAccountForm({
       <div className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3.5">
         <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Change password (optional)</p>
         <Field label="Current password" error={errors.currentPassword}>
-          <Input
-            type="password"
+          <PasswordInput
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
             autoComplete="current-password"
             disabled={saving}
           />
         </Field>
-        <Field label="New password" error={errors.newPassword} hint="At least 8 characters">
-          <Input
-            type="password"
+        <Field label="New password" error={errors.newPassword} hint={PASSWORD_HINT}>
+          <PasswordInput
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             autoComplete="new-password"
@@ -138,8 +143,7 @@ function EditAccountForm({
           />
         </Field>
         <Field label="Confirm new password" error={errors.confirmPassword}>
-          <Input
-            type="password"
+          <PasswordInput
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             autoComplete="new-password"
@@ -164,11 +168,13 @@ function EditAccountDialog({
   open,
   onOpenChange,
   currentName,
+  email,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentName: string;
+  email: string;
   onSaved: (newName: string) => void;
 }) {
   return (
@@ -181,6 +187,7 @@ function EditAccountDialog({
         {open && (
           <EditAccountForm
             currentName={currentName}
+            email={email}
             onClose={() => onOpenChange(false)}
             onSaved={onSaved}
           />
@@ -382,6 +389,7 @@ export function HomePage() {
         open={editOpen}
         onOpenChange={setEditOpen}
         currentName={me.user.name}
+        email={me.user.email}
         onSaved={(newName) => {
           setMe((prev) => (prev ? { ...prev, user: { ...prev.user, name: newName } } : prev));
         }}

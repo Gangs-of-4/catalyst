@@ -13,6 +13,7 @@ from ..booking.when import short_date, spoken_time
 from ..core import config, db, tenancy
 from ..core import phone as ph
 from ..core import settings as cs
+from .auth import confirm_failed
 from .deps import current_session, get_user_conn, modules, require_bookings, require_csrf_header
 from .errors import ApiError, plain_fields
 from .sync import agent_available, sync_agent
@@ -141,8 +142,8 @@ def get_settings(conn: db.Conn = Depends(get_user_conn)) -> dict:
 
 
 class OwnerWhatsappIn(BaseModel):
-    new_whatsapp: str
-    password: str
+    new_whatsapp: str = Field(max_length=40)
+    password: str = Field(max_length=accounts.MAX_PASSWORD)
 
 
 @router.post("/api/settings/owner-whatsapp")
@@ -151,13 +152,10 @@ def update_owner_whatsapp(
     session: accounts.Session = Depends(current_session),
     conn: db.Conn = Depends(get_user_conn),
 ) -> dict:
-    if not accounts.verify_user_password(conn, session.user_id, body.password):
-        raise ApiError(
-            401,
-            "UNAUTHENTICATED",
-            "Password is incorrect.",
-            {"password": "Password is incorrect."},
-        )
+    try:
+        accounts.confirm_password(conn, session.user_id, body.password)
+    except (accounts.WrongPassword, accounts.Locked) as e:
+        raise confirm_failed(e, "password", "Password is incorrect.") from None
     norm = ph.normalize(body.new_whatsapp)
     if not norm:
         raise ApiError(
