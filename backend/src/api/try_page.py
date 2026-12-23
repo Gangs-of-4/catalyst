@@ -5,14 +5,17 @@ Public: no login. The business comes from `public_id`. Names are masked and phon
 leave this module.
 """
 
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 
+import httpx
 from fastapi import APIRouter, Depends
 
 from ..core import call_token, config, db, tenancy
 from ..core import settings as cs
 from ..core.config import env
+from ..core.log import log
 from ..orders import service as orders
 from ..providers.voice_orchestrator import vapi
 from ..verticals import loader
@@ -51,15 +54,56 @@ def own_stack_ready() -> bool:
     return bool(voice_service_url()) and call_token.configured()
 
 
+HEALTH_TTL_S = 30  # how long the voice service's last answer is trusted
+_health: dict = {"at": float("-inf"), "body": None}
+
+
+def voice_service_health() -> dict | None:
+    """The voice service's `/healthz` (`{ok, calls, sarvam, credit}`), or None when it doesn't
+    answer. Asked at most every 30 s, with a 2 s limit, so a down service never slows the page."""
+    now = time.monotonic()
+    if now - _health["at"] < HEALTH_TTL_S:
+        return _health["body"]
+    body = None
+    try:
+        r = httpx.get(f"{voice_service_url()}/healthz", timeout=2)
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            body = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("try: voice service health check failed: %s", type(e).__name__)
+    _health.update(at=now, body=body)
+    return body
+
+
+def own_stack_up() -> bool:
+    """The voice service answers and Sarvam isn't failing (issue #86)."""
+    h = voice_service_health()
+    return bool(h and h.get("ok")) and h.get("sarvam") != "failing"
+
+
 def voice(conn: db.Conn, t: db.Row) -> dict | None:
     """What the browser needs to start a web call to this business, or None if it can't.
 
-    `stack` says which voice stack runs the call (`voice_stack` in the settings, issue #85).
+    `stack` says which voice stack runs the call (`voice_stack`, issue #85).
     - `vapi`: the assistant is the business's own (its row); for the demo clinic only, while its
       row has none, the original one in .env (contracts.md §1.10).
-    - `own`: our voice service. The URL and the call token come from `/start`, after the caps."""
+    - `own`: our voice service. The URL and the call token come from `/start`, after the caps.
+      While the service is down or Sarvam is failing, calls go to Vapi if this business has it,
+      marked `fallback: true` (issue #86). Not set up at all is None, never a quiet fallback."""
     if tenancy.voice_stack(conn) == "own":
-        return {"stack": "own"} if own_stack_ready() else None
+        if not own_stack_ready():
+            return None
+        if own_stack_up():
+            return {"stack": "own"}
+        backup = _vapi(conn, t)
+        log.warning(
+            "try: voice service unavailable, %s", "Vapi takes the call" if backup else "no call"
+        )
+        return backup | {"fallback": True} if backup else None
+    return _vapi(conn, t)
+
+
+def _vapi(conn: db.Conn, t: db.Row) -> dict | None:
     public_key = env("VAPI_PUBLIC_KEY")
     assistant = t["vapi_assistant_id"] or (
         env("VAPI_ASSISTANT_ID") if uses_env_assistant(conn, t) else ""
@@ -138,7 +182,8 @@ def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
     # TODO(V8, #87): a neutral name for this limit; it reads VAPI_MAX_CALL_SECONDS for both stacks.
     max_seconds = vapi.max_call_seconds()
     if stack["stack"] != "own":
-        return {"stack": "vapi", "max_call_seconds": max_seconds}
+        # The assistant too: a page that expected our own stack can still start this Vapi call.
+        return {"max_call_seconds": max_seconds} | stack
     token, _ = call_token.issue(conn.tid, t["public_id"], max_seconds)
     return {
         "stack": "own",

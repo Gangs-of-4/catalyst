@@ -156,6 +156,22 @@ def _voice_stack(tenant_id: str) -> str:
         conn.close()
 
 
+@router.get("/voice-status", dependencies=[Depends(require_admin)])
+def voice_status() -> dict:
+    """Our own voice service as the team sees it (issue #86): set up, answering, Sarvam ok or
+    failing, credit ok, low or unknown. The admin page shows a banner from this."""
+    if not try_page.own_stack_ready():
+        return {"configured": False}
+    h = try_page.voice_service_health()
+    return {
+        "configured": True,
+        "reachable": h is not None,
+        "sarvam": (h or {}).get("sarvam", "unknown"),
+        "credit": (h or {}).get("credit", "unknown"),
+        "calls": (h or {}).get("calls", 0),
+    }
+
+
 class VoiceStackIn(BaseModel):
     voice_stack: Literal["vapi", "own"]
 
