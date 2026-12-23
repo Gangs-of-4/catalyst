@@ -5,6 +5,7 @@ running its tools, and the safety guard. No vendor code (ADR-0032): the voice la
 Every method that touches the database opens its own short connection and blocks, so the voice layer
 calls them in a worker thread."""
 
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,7 @@ END_CALL = {
 # they started even if the call, or the service, is ending.
 _alerts = ThreadPoolExecutor(max_workers=4, thread_name_prefix="voice-alert")
 
+TOOL_WAIT_S = 10  # how long a finished call waits for a tool before it is saved
 CORRECTION_MARK = "[System check, not the caller."
 
 
@@ -78,15 +80,27 @@ class VoiceCall:
             selling=selling,
         )
         self._advice_reported = False
+        self.started = False
+        self._tools_running, self._tool_ended = 0, threading.Condition()
 
     def start(self) -> None:
-        """Record that the call began."""
-        with self._conn() as conn:
-            calls.touch(conn, self.call_id)
+        """Record that the call began. If that fails the call goes on: `finish` makes the row too."""
+        self.started = True
+        try:
+            with self._conn() as conn:
+                calls.touch(conn, self.call_id)
+        except Exception as e:
+            log.error("voice: call %s start not saved: %s", self.call_id, type(e).__name__)
 
     def finish(self, messages: list, ended_reason: str) -> str:
         """Save the finished call from the conversation the model saw. What the guard blocked was never
-        spoken, so it isn't in there. Returns the outcome."""
+        spoken, so it isn't in there. Returns the outcome.
+
+        A tool can still be running when the caller hangs up (an emergency, say). It is waited for, or
+        the record would miss what it did."""
+        with self._tool_ended:
+            if not self._tool_ended.wait_for(lambda: not self._tools_running, TOOL_WAIT_S):
+                log.error("voice: call %s saved with a tool still running", self.call_id)
         lines = []
         for m in messages:
             text = m.get("content") if isinstance(m, dict) else None
@@ -114,19 +128,38 @@ class VoiceCall:
 
     def run_tool(self, tool_call_id: str, name: str, args: dict) -> str:
         """Run one tool for the model and tell the guard what really happened."""
+        with self._tool_ended:
+            self._tools_running += 1
+        try:
+            return self._run_tool(tool_call_id, name, args)
+        finally:
+            with self._tool_ended:
+                self._tools_running -= 1
+                self._tool_ended.notify_all()
+
+    def _run_tool(self, tool_call_id: str, name: str, args: dict) -> str:
+        urgent: list[Callable[[], None]] = []
+        try:
+            result = self._run_once(tool_call_id, name, args, urgent)
+        finally:
+            # Even if saving the result failed: the inbox row is already there, and without this an
+            # emergency reaches nobody.
+            for job in urgent:
+                _alerts.submit(_send, job)
+        self.guard.tool_result(name, result)
+        log.info("voice: call %s tool %s", self.call_id, name)
+        return result
+
+    def _run_once(self, tool_call_id: str, name: str, args: dict, urgent: list) -> str:
         with self._conn() as conn:
             ctx = tools.Ctx(
                 conn=conn,
                 settings=cs.load(conn),
                 call_id=self.call_id,
                 caller_phone=self.caller_phone,
+                defer=urgent,
             )
-            result = tools.run_once(ctx, tool_call_id, name, args, self.allowed)
-        for job in ctx.defer:  # the urgent alerts: without this an emergency reaches nobody
-            _alerts.submit(_send, job)
-        self.guard.tool_result(name, result)
-        log.info("voice: call %s tool %s", self.call_id, name)
-        return result
+            return tools.run_once(ctx, tool_call_id, name, args, self.allowed)
 
     # What to do after the guard stopped a sentence (contracts.md §2).
 
@@ -159,8 +192,14 @@ class VoiceCall:
 
     @staticmethod
     def correction(claim: str) -> str:
-        """What the model is told after a false confirmation. It has no digits, so it can't be
-        mistaken for part of a caller's number."""
+        """What the model is told after a false confirmation, or after a sentence the guard couldn't
+        check (`claim` is then not a kind of claim). It has no digits, so it can't be mistaken for
+        part of a caller's number."""
+        if claim not in TOOL_FOR:
+            return (
+                f"{CORRECTION_MARK} Your last reply could not be checked, so the caller"
+                " did not hear it. Say it again in simpler words.]"
+            )
         return (
             f"{CORRECTION_MARK} You said something was done ({claim}), but no tool has "
             f"done it in this call. The caller did not hear it. If you have every detail and the caller "

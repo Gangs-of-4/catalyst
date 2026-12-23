@@ -2,6 +2,7 @@
 CI runs it in the "Voice service" job. No network: no Sarvam call is ever made."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,8 +20,10 @@ from pipecat.frames.frames import (  # noqa: E402
 )
 from pipecat.processors.aggregators.llm_context import LLMContext  # noqa: E402
 from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
+from pipecat.services.sarvam.llm import SarvamLLMService  # noqa: E402
 from pipecat.tests.utils import SleepFrame, run_test  # noqa: E402
 
+from src.agents import tools  # noqa: E402
 from src.agents.voice_call import EMPTY_REPLY, SAY_AGAIN, VoiceCall  # noqa: E402
 from src.providers.voice_orchestrator.pipecat import server  # noqa: E402
 from src.providers.voice_orchestrator.pipecat.pipeline import build  # noqa: E402
@@ -92,6 +95,17 @@ def test_each_caller_turn_gets_a_fresh_correction(call, conn):
     assert inbox(conn) == []
 
 
+def test_a_sentence_that_could_not_be_checked_is_said_again(call, conn, monkeypatch):
+    def broken(_sentence):
+        raise ValueError
+
+    monkeypatch.setattr(call.guard, "_check", broken)
+    out = through(call, *reply("जी, बताइए।"))
+    assert spoken(out) == HOLDING["female"]
+    (note,) = [f for f in out if isinstance(f, LLMMessagesAppendFrame)]
+    assert "could not be checked" in note.messages[0]["content"]
+
+
 def test_no_correction_while_a_tool_is_already_running(call, conn):
     out = through(call, *reply(CLAIM, tool=True))
     assert spoken(out) == HOLDING["female"]
@@ -146,7 +160,78 @@ def test_the_pipeline_builds_for_both_templates(conn, business):
     assert built == wanted
 
 
+def test_a_tool_that_breaks_still_answers_the_model(call, conn, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("database is locked")
+
+    answers = []
+
+    async def go():
+        registered = {}
+        monkeypatch.setattr(
+            SarvamLLMService, "register_function", lambda _s, name, f: registered.update({name: f})
+        )
+        build(call, FrameProcessor(), FrameProcessor(), "not-a-key")
+        monkeypatch.setattr(call, "run_tool", broken)
+
+        async def answer(result, **_):
+            answers.append(result)
+
+        await registered["book"](
+            SimpleNamespace(
+                function_name="book", tool_call_id="t1", arguments={}, result_callback=answer
+            )
+        )
+
+    asyncio.run(go())
+    assert answers == [tools.FAILOVER]
+
+
 # --- the service ---
+
+
+def ended_call(call, reason=""):
+    return SimpleNamespace(
+        call=call,
+        context=LLMContext(messages=[{"role": "user", "content": "हेलो"}]),
+        ended_reason=reason,
+    )
+
+
+def calls_saved(conn):
+    q = "SELECT ended_reason FROM calls WHERE tenant_id = ? AND ended_at IS NOT NULL"
+    return [r[0] for r in conn.execute(q, (conn.tid,)).fetchall()]
+
+
+def test_a_call_that_never_connected_is_not_counted(call, conn):
+    asyncio.run(server._save(ended_call(call)))
+    assert calls_saved(conn) == []
+
+
+def test_saving_is_tried_again_and_says_why_the_call_ended(call, conn, monkeypatch):
+    call.start()
+    real, tries = call.finish, []
+
+    def fails_once(*args):
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("database is locked")
+        return real(*args)
+
+    monkeypatch.setattr(call, "finish", fails_once)
+    asyncio.run(server._save(ended_call(call)))
+    assert (len(tries), calls_saved(conn)) == (2, ["voice-service-error"])
+
+
+def test_the_first_reason_a_call_ended_is_kept(conn):
+    async def go():
+        running = build(VoiceCall("demo-clinic"), FrameProcessor(), FrameProcessor(), "not-a-key")
+        running.ended("assistant-ended-call")
+        running.ended("customer-ended-call")
+        return running.ended_reason
+
+    assert asyncio.run(go()) == "assistant-ended-call"
+
 
 OFFER = {"business": "demo-clinic", "sdp": "v=0", "type": "offer"}
 
@@ -170,6 +255,29 @@ def test_local_calls_never_touch_a_live_database(client, monkeypatch):
     monkeypatch.setattr(server.db, "dialect", lambda: "postgres")
     r = client.post("/offer", json=OFFER)
     assert r.status_code == 503 and "SQLite" in r.json()["detail"]
+
+
+def test_offers_arriving_together_cannot_pass_the_call_limit(conn, monkeypatch):
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    monkeypatch.setenv("SARVAM_API_KEY", "not-a-key")
+    monkeypatch.setenv("VOICE_MAX_CALLS", "2")
+
+    async def go():
+        hold = asyncio.Event()
+
+        async def slow_handshake(_request, _start):
+            await hold.wait()
+            return {"sdp": "v=0", "type": "answer"}
+
+        monkeypatch.setattr(server._webrtc, "handle_web_request", slow_handshake)
+        offers = [asyncio.create_task(server.offer(server.Offer(**OFFER))) for _ in range(6)]
+        await asyncio.sleep(0.5)
+        hold.set()
+        return await asyncio.gather(*offers, return_exceptions=True)
+
+    got = asyncio.run(go())
+    assert sorted(getattr(r, "status_code", 200) for r in got) == [200, 200, 503, 503, 503, 503]
+    assert server._connecting == 0, "a failed or finished offer gives its line back"
 
 
 def test_refusals_come_before_any_connection(client, conn, monkeypatch):

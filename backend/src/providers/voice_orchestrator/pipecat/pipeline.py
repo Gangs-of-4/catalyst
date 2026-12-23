@@ -23,7 +23,9 @@ from pipecat.turns.user_start import ExternalUserTurnStartStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from ....agents.listening import HOLD_S, speakable
+from ....agents.tools import FAILOVER
 from ....agents.voice_call import VoiceCall
+from ....core.log import log
 from .spoken_guard import SpokenGuard
 from .turns import PatientTurnStop, last_exchange
 from .usage import Usage
@@ -180,6 +182,11 @@ def build(
                 params.function_name,
                 dict(params.arguments or {}),
             )
+        except (
+            Exception
+        ) as e:  # the type only. The model must hear back, or the caller hears nothing
+            log.error("voice: call %s tool failed: %s", call.call_id, type(e).__name__)
+            result = FAILOVER
         finally:
             usage.tools_running -= 1
             usage.tool_seconds.append(time.monotonic() - began)

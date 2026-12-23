@@ -11,7 +11,7 @@ You need Python 3.12 and your own Sarvam API key ([docs.sarvam.ai](https://docs.
 ```bash
 cd spikes/voice
 python -m venv .venv
-.venv/Scripts/activate          # Windows. Linux/macOS: source .venv/bin/activate
+source .venv/Scripts/activate   # Git Bash. PowerShell: .venv\Scripts\Activate.ps1. Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -41,4 +41,4 @@ Sarvam's pay-as-you-go limit is 60 model requests a minute. The fake callers use
 
 Last spoken run: 12 of 12 passed, reply delay median 1.57 s and p90 2.32 s, ₹1.29 a minute for Sarvam. An earlier run passed 19 of 20.
 
-The patients are synthetic voices on a quiet line. Real callers, noise and phone audio are not tested.
+The patients are synthetic voices on a quiet line. Real callers, noise and phone audio are not tested. The mobile numbers are invented and never called or messaged; they are varied because hearing them right is part of the test.

@@ -46,6 +46,7 @@ logger.add(sys.stderr, level="ERROR", format="{time:HH:mm:ss} {level} {name}:{li
 app = FastAPI(title="Catalyst voice service", docs_url=None, redoc_url=None, openapi_url=None)
 _webrtc = SmallWebRTCRequestHandler()
 _calls: set[asyncio.Task] = set()
+_connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
 
 
 class Offer(BaseModel):
@@ -77,6 +78,7 @@ async def page():
 
 @app.post("/offer")
 async def offer(body: Offer) -> dict:
+    global _connecting
     if not _local():
         raise HTTPException(403, "Calls need a call token, which isn't built yet.")
     if db.dialect() != "sqlite":  # a test call must never book in the live clinic
@@ -84,8 +86,18 @@ async def offer(body: Offer) -> dict:
     key = env("SARVAM_API_KEY")
     if not key:
         raise HTTPException(503, "SARVAM_API_KEY is not set.")
-    if len(_calls) >= _number("VOICE_MAX_CALLS", MAX_CALLS):
+    if len(_calls) + _connecting >= _number("VOICE_MAX_CALLS", MAX_CALLS):
         raise HTTPException(503, "All lines are busy. Please try again in a minute.")
+    _connecting += 1  # before the first await, so offers arriving together can't share a line
+    try:
+        return await _connect(body, key)
+    finally:
+        _connecting -= 1
+
+
+async def _connect(body: Offer, key: str) -> dict:
+    # TODO(V6, #85): the business must come from the signed call token, not from the browser, and
+    # the call limit from the same token.
     try:
         call = await asyncio.to_thread(VoiceCall, body.business)
     except (UnknownBusiness, NoPrompt):
@@ -103,8 +115,13 @@ async def offer(body: Offer) -> dict:
 
 
 async def _save(running: RunningCall) -> None:
-    """The call record, for the desk. Tried twice: a call that isn't saved can't be reviewed."""
+    """The call record, for the desk. A call that never connected has none. Tried twice; after that
+    the record is lost and only the log says so (V7, #86, alerts the team)."""
+    if not running.call.started:
+        return
     for attempt in (1, 2):
+        if attempt == 2:
+            await asyncio.sleep(1)
         try:
             await asyncio.to_thread(
                 running.call.finish,
@@ -119,7 +136,6 @@ async def _save(running: RunningCall) -> None:
                 attempt,
                 type(e).__name__,
             )
-            await asyncio.sleep(1)
 
 
 async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> None:

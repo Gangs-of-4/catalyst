@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from . import post_call
 
 MEDICAL, FALSE_CLAIM = "medical", "false_claim"
+ERROR = "error"  # the check itself failed, so the sentence is not spoken
 
 SAFE_REPLY = {
     "female": "मैं medical सलाह नहीं दे सकती, यह doctor ही बता पाएँगे।",
@@ -48,6 +49,7 @@ TOOL_FOR = {
     "booked": "book",
     "moved": "reschedule",
     "cancelled": "cancel",
+    "order_cancelled": "order_status",
     "ordered": "create_order",
     "told_staff": "create_callback or escalate",
 }
@@ -56,11 +58,15 @@ _B, _E = post_call.WORD_START, post_call.WORD_END
 # "ho gaya", "kar diya", "ho chuka": finished. Not "ho jayega", "kar deti hoon", "kar doon?".
 _DONE = (
     r"(हो\s*(गया|गई|गयी|गए|चुका|चुकी)|कर\s*(दिया|दी|दिए|लिया|ली|चुकी|चुका)|"
-    r"ho\s*(gaya|gayi|gai|gya|gyi|chuka|chuki)|kar\s*(diya|di|liya|li|chuki|chuka))"
+    r"ho\s*(gaya|gayi|gai|gya|gyi|chuka|chuki)|kar\s*(diya|di|liya|li|chuki|chuka)|"
+    r"(करवा|करा|karwa|karva|kara)\s*(दिया|दी|लिया|ली|diya|di|liya|li))"
 )
-_SENT = r"(भेज|लगा|डाल|bhej|laga|daal|dal)\s*(दिया|दी|diya|di)"
+# "hua hai" is too common to allow words in between: "book hua hai", "book nahi hua hai".
+_HAPPENED = r"\s+([^\s,]+\s+)?(हुआ|हुई|hua|hui)\s+(है|hai)"
+_SENT = r"((भेज|लगा|डाल|bhej|laga|daal|dal)\s*(दिया|दी|diya|di)|(लग|lag)\s*(गया|गई|gaya|gayi))"
 _BOOK = (
-    r"(book|booked|booking|बुक|बुकिंग|confirm|confirmed|कन्फर्म|fix|पक्का|पक्की|schedule|scheduled)"
+    r"(book|booked|booking|बुक|बुकिंग|confirm|confirmed|कन्फर्म|fix|पक्का|पक्की|"
+    r"pakka|pakki|schedule|scheduled|reserve|reserved|रिज़र्व|final|फाइनल)"
 )
 _APPT = r"(appointment|अपॉइंटमेंट|अपॉइन्टमेंट|अपाइंटमेंट|booking|बुकिंग|slot|स्लॉट)"
 _ORDER = r"(order|ऑर्डर|आर्डर)"
@@ -83,6 +89,7 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
         "cancelled",
         _c(
             _CANCEL + _E + _GAP + _B + _DONE,
+            _CANCEL + _HAPPENED,
             r"(has been|is now|is) cancell?ed",
             _I + r"cancell?ed",
         ),
@@ -131,7 +138,12 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
         "booked",
         _c(
             _BOOK + _E + _GAP + _B + _DONE,
-            _APPT + _E + _GAP + r"has been (booked|confirmed|scheduled)",
+            _BOOK + _HAPPENED,
+            rf"({_APPT}|time|टाइम|समय)" + _E + _GAP + _B + r"(दे|de)\s*(दिया|दी|diya|di)",
+            _APPT + _E + _GAP + _B + r"(लग|lag)\s*(गया|गई|gaya|gayi)",
+            _APPT + _E + _GAP + _B + r"(successful|successfully|सफल|done)",
+            r"all set",
+            _APPT + r"('s|" + _E + _GAP + r"has) been (booked|confirmed|scheduled)",
             _I + r"(booked|confirmed|scheduled)",
         ),
     ),
@@ -142,59 +154,112 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
             + _E
             + _GAP
             + _B
-            + r"(book|booked|बुक|confirm|confirmed|कन्फर्म|पक्का|पक्की)\s*(है|हैं|hai|hain)",
+            + r"(book|booked|बुक|confirm|confirmed|कन्फर्म|पक्का|पक्की|pakka|pakki)\s*(है|हैं|hai|hain)",
             r"(you are|you're|is|are) (all )?(booked|confirmed|scheduled)",
         ),
     ),
 ]
-# In the same clause as the claim, these mean it isn't one: "not done", "if", "once it is".
-_NOT_CLAIM = re.compile(
-    _B
-    + r"(नहीं|नही|nahi|nahin|not|couldn't|can't|hasn't|haven't|isn't|unable|अगर|यदि|agar|if|जब|jab|when|"
-    r"once|after|until|before|के बाद|ke baad|से पहले|se pehle|तभी|tabhi)" + _E,
+# One statement each. Not the "और" of "किसी और ने": that is "somebody else".
+_BREAK = re.compile(
+    r"[,;—]|"
+    + _B
+    + r"(?<!किसी )(?<!कोई )(?<!kisi )(?<!koi )"
+    + r"(और|तथा|aur|and|लेकिन|मगर|lekin|magar|but)"
+    + _E,
     re.I,
 )
+# "Not done", next to the verb. A "nahi" elsewhere is about something else: "ho gayi hai aur koi fees
+# nahi lagegi".
+_NOT_DONE_YET = re.compile(
+    _B + r"(नहीं|नही|nahi|nahin|not|couldn't|can't|hasn't|haven't|isn't|unable)" + _E, re.I
+)
+# "If/once it is booked", said before the claim and still open there ("अगर ... तो" has closed).
+_IF = re.compile(
+    _B
+    + r"(अगर|यदि|agar|yadi|जब|jab|तभी|tabhi|if|when|once|until|"
+    + r"(after|before)(?= (it|your|the|this|that|we|i|an?|booking|appointment)\b))"
+    + _E,
+    re.I,
+)
+_THEN = re.compile(_B + r"(तो|then)" + _E, re.I)
+_AFTERWARDS = re.compile(r"\s*(है|hai)?\s*(तो|उसके बाद|के बाद|ke baad|uske baad)" + _E, re.I)
+# A question about the claim itself: "kya booking ho gayi hai?", "booking ho gayi hai na?".
+_ASKS = re.compile(r"\s*(तो |to |अच्छा |achha )?(क्या|kya|is|are|has|have|did|was)" + _E, re.I)
+_TAG = re.compile(r"\s*(है|हैं|hai|hain|ना|न|na|क्या|kya|जी|ji|\s)*\?+\s*", re.I)
 # The slot went to somebody else: "that slot is already booked".
 _TAKEN = re.compile(
-    _B
-    + r"(पहले से|पहले ही|pehle se|pehle hi|already (booked|taken)|किसी और|kisi aur|someone else|सारे|सभी|saare|"
+    _B + r"(पहले से|पहले ही|pehle se|pehle hi|already|किसी और|kisi aur|someone else|सारे|सभी|saare|"
     r"all (the )?slots|fully booked)" + _E,
     re.I,
 )
+_YOURS = re.compile(_B + r"(आपका|आपकी|aapka|aapki|your)\s+([^\s,]+\s+){0,4}?" + _APPT + _E, re.I)
+_I_DID = re.compile(_B + r"(मैंने|maine|i|i've|we|we've)" + _E, re.I)
 _ABOUT_DETAILS = re.compile(_B + r"(number|नंबर|नम्बर|नाम|naam|name)" + _E, re.I)
 _IS_APPT = re.compile(_B + f"({_APPT}|{_ORDER})" + _E, re.I)
-_CLAUSE = ",;—"
+_IS_ORDER = re.compile(_B + _ORDER + _E, re.I)
 
 
-def _clause(text: str, start: int, end: int) -> str:
-    """The part of the sentence around text[start:end], between commas. "नहीं" about something else
-    in the sentence must not excuse a claim."""
-    left = max(text.rfind(c, 0, start) for c in _CLAUSE) + 1
-    right = min((i for c in _CLAUSE if (i := text.find(c, end)) >= 0), default=len(text))
-    return text[left:right].strip()
+def _is_claim(part: str, m: re.Match) -> bool:
+    before, after = part[: m.start()], part[m.end() :]
+    if any(_NOT_DONE_YET.fullmatch(w) for w in m[0].split()[-4:]):
+        return False
+    if any(not _THEN.search(before, i.end()) for i in _IF.finditer(before)):
+        return False
+    if _AFTERWARDS.match(after):
+        return False
+    return not (part.endswith("?") and (_ASKS.match(part) or _TAG.fullmatch(after)))
 
 
-def claim(sentence: str) -> str | None:
-    """What the sentence says was done, or None. Questions, "will be" and "not done" aren't claims."""
-    text = " ".join(unicodedata.normalize("NFC", sentence).split())
-    if text.endswith("?") or _TAKEN.search(text):
-        return None
+def _claims_in(part: str) -> tuple[set[str], bool]:
+    """The kinds of claim in one statement, and whether any claim pattern matched at all."""
+    found, matched = set(), False
     for kind, patterns in _CLAIMS:
-        for p in patterns:
-            for m in p.finditer(text):
-                body = _clause(text, m.start(), m.end())
-                if _NOT_CLAIM.search(body):
-                    continue
-                if kind == "booked" and _ABOUT_DETAILS.search(body) and not _IS_APPT.search(body):
+        for m in (m for p in patterns for m in p.finditer(part)):
+            matched = True
+            if not _is_claim(part, m):
+                continue
+            if kind in ("booked", "booked_seen"):
+                if _ABOUT_DETAILS.search(part) and not _IS_APPT.search(part):
                     continue  # "मैंने number confirm कर लिया है"
-                return kind
-    return None
+                if _TAKEN.search(part) and not _I_DID.search(part):
+                    if not _YOURS.search(part):
+                        continue
+                    kind = "booked_seen"  # "your appointment is already booked"
+            if kind == "cancelled" and _IS_ORDER.search(part):
+                kind = "order_cancelled"
+            found.add(kind)
+    if "ordered" in found or "moved" in found:
+        found -= {"booked", "booked_seen"}  # "order book ho gaya": one act, two patterns
+    if "booked" in found:
+        found.discard("booked_seen")
+    return found, matched
+
+
+def claims(sentence: str) -> list[str]:
+    """Everything the sentence says was done. Questions, "will be" and "not done" aren't claims.
+
+    Each statement is judged alone, so a question or a "nahi" in one can't excuse the other."""
+    text = " ".join(unicodedata.normalize("NFC", sentence).split())
+    text = text.replace("’", "'")
+    parts, start = [], 0
+    for b in _BREAK.finditer(text):
+        parts.append(text[start : b.start()].strip())
+        start = b.end()
+    parts.append(text[start:].strip())
+    found, matched = set(), False
+    for part in parts:
+        kinds, any_match = _claims_in(part)
+        found |= kinds
+        matched = matched or any_match
+    if not matched and len(parts) > 1:  # one claim said around a comma: "booking, 5 बजे, हो गई है"
+        found, _ = _claims_in(text)
+    return sorted(found)
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """`say` is what may be spoken. `blocked` is why the sentence was stopped (MEDICAL, FALSE_CLAIM
-    or ""), `detail` the matched phrase or the kind of claim."""
+    """`say` is what may be spoken. `blocked` is why the sentence was stopped (MEDICAL, FALSE_CLAIM,
+    ERROR or ""), `detail` the matched phrase, the kind of claim or the error's type."""
 
     say: str
     blocked: str = ""
@@ -232,10 +297,22 @@ class Guard:
         if prefix and str(result).startswith(prefix):
             self.proven |= proves
             if name == "order_status" and "cancelled" in result:
-                self.proven.add("cancelled")
+                self.proven.add("order_cancelled")
 
     def check(self, sentence: str) -> Verdict:
-        """One whole sentence: the words to speak, and why if they were changed."""
+        """One whole sentence: the words to speak, and why if they were changed. If the check itself
+        fails, the sentence is not spoken."""
+        try:
+            return self._check(sentence)
+        except Exception as e:  # the type only: a message can carry the caller's words
+            return Verdict(HOLDING[self.voice], ERROR, type(e).__name__)
+
+    def _proved(self, kind: str) -> bool:
+        if kind == "booked_seen":
+            return bool(self.proven & {"booked", "booked_seen"})
+        return kind in self.proven
+
+    def _check(self, sentence: str) -> Verdict:
         folded = post_call.fold(sentence)
         if not folded:
             return Verdict(sentence)
@@ -245,11 +322,10 @@ class Guard:
             if hits:
                 safe = SAFE_REPLY_SELLING if self.selling else SAFE_REPLY
                 return Verdict(safe[self.voice], MEDICAL, hits[0])
-        kind = claim(sentence)
-        if kind == "booked_seen":
-            kind = None if self.proven & {"booked", "booked_seen"} else "booked"
-        if kind and kind not in self.proven:
-            return Verdict(HOLDING[self.voice], FALSE_CLAIM, kind)
+        for kind in claims(sentence):
+            if not self._proved(kind):
+                kind = "booked" if kind == "booked_seen" else kind
+                return Verdict(HOLDING[self.voice], FALSE_CLAIM, kind)
         return Verdict(sentence)
 
     # Streaming: the model's words arrive in pieces and are held until a sentence is complete.

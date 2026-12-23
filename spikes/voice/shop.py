@@ -21,7 +21,9 @@ SARVAM_API_KEY = (
 _work = Path(tempfile.mkdtemp(prefix="catalyst-voice-"))
 (_work / "empty.env").write_text("", encoding="utf-8")
 for _name in list(os.environ):
-    if _name.startswith(("VAPI_", "TWILIO_", "DATABASE_URL", "GROQ_", "DEMO_")):
+    if _name.startswith(
+        ("VAPI_", "TWILIO_", "WHATSAPP_", "META_", "DATABASE_URL", "GROQ_", "DEMO_")
+    ):
         del os.environ[_name]
 os.environ["CATALYST_ENV_FILE"] = str(_work / "empty.env")
 os.environ["CATALYST_DB"] = str(_work / "start.db")
@@ -35,7 +37,9 @@ from src.orders import catalog  # noqa: E402
 
 
 def _only_sqlite() -> None:
-    assert db.dialect() == "sqlite", "the voice tests must never run on the live database"
+    """Not an assert: `python -O` would skip that, and this keeps the tests off the live database."""
+    if db.dialect() != "sqlite":
+        raise SystemExit("The voice tests must never run on the live database.")
 
 
 class Shop(VoiceCall):

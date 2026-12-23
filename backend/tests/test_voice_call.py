@@ -1,10 +1,13 @@
 """One call on our own voice stack, without any sound: tools, tenant scope and the guard's follow-up."""
 
+import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from src.agents import voice_call
+from src.agents import tools, voice_call
 from src.agents.voice_call import UnknownBusiness, VoiceCall
 from src.channels.whatsapp import alerts
 from src.core import tenancy
@@ -141,26 +144,67 @@ def test_a_repeated_tool_call_changes_nothing(call, conn):
     assert conn.execute(q, (conn.tid,)).fetchone()[0] == 1
 
 
-def test_an_emergency_alerts_the_owner_once(call, conn, monkeypatch):
-    sent = []
-    monkeypatch.setattr(alerts, "alert_for_inbox", lambda c, item: sent.append((c.tid, item)))
-    args = {"category": "red_flag", "summary": "bleeding", **CALLER}
-    call.run_tool("t1", "escalate", args)
-    call.run_tool("t1", "escalate", args)
-    voice_call._alerts.submit(lambda: None).result(5)
-    for _ in range(50):
-        if sent:
-            break
-        time.sleep(0.05)
-    assert [tid for tid, _ in sent] == [conn.tid]
+@pytest.fixture
+def alerts_sent(monkeypatch):
+    """Waits for every alert job, then returns the inbox item each one was about."""
+    pool, sent = ThreadPoolExecutor(2), []
+    monkeypatch.setattr(voice_call, "_alerts", pool)
+    monkeypatch.setattr(alerts, "alert_for_inbox", lambda c, item: sent.append(c.tid))
+
+    def drained():
+        pool.shutdown(wait=True)
+        return sent
+
+    return drained
 
 
-def test_a_failed_alert_never_breaks_the_call(call, conn, monkeypatch):
+RED_FLAG = {"category": "red_flag", "summary": "bleeding", **CALLER}
+
+
+def test_an_emergency_alerts_the_owner_once(call, conn, alerts_sent):
+    call.run_tool("t1", "escalate", RED_FLAG)
+    call.run_tool("t1", "escalate", RED_FLAG)
+    assert alerts_sent() == [conn.tid]
+
+
+def test_the_alert_goes_out_even_if_saving_the_result_fails(call, conn, alerts_sent, monkeypatch):
+    real = tools.run_once
+
+    def saved_then_locked(*args):
+        real(*args)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(tools, "run_once", saved_then_locked)
+    with pytest.raises(sqlite3.OperationalError):
+        call.run_tool("t1", "escalate", RED_FLAG)
+    assert alerts_sent() == [conn.tid]
+
+
+def test_a_failed_alert_is_logged_by_type_only(call, conn, alerts_sent, monkeypatch, caplog):
     def broken(c, item):
-        raise RuntimeError("WhatsApp is down")
+        raise RuntimeError("could not reach 9000000001")
 
     monkeypatch.setattr(alerts, "alert_for_inbox", broken)
-    assert call.run_tool("t1", "escalate", {"category": "red_flag"}).startswith("ESCALATED")
+    monkeypatch.setattr(voice_call.log, "propagate", True)
+    assert call.run_tool("t1", "escalate", RED_FLAG).startswith("ESCALATED")
+    alerts_sent()
+    assert "an alert failed: RuntimeError" in caplog.text and "9000000001" not in caplog.text
+
+
+def test_hanging_up_during_an_emergency_still_records_it(call, conn, monkeypatch):
+    real, begun = tools.run_once, threading.Event()
+
+    def slow(*args):
+        begun.set()
+        time.sleep(0.4)
+        return real(*args)
+
+    monkeypatch.setattr(tools, "run_once", slow)
+    tool = threading.Thread(target=call.run_tool, args=("t1", "escalate", RED_FLAG))
+    tool.start()
+    assert begun.wait(5)
+    assert call.finish([said("user", "खून नहीं रुक रहा")], "customer-ended-call") == "escalated"
+    tool.join()
 
 
 def test_the_correction_names_the_tool_and_has_no_digits():
