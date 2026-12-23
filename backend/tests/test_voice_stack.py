@@ -374,6 +374,38 @@ def test_admin_cant_pick_own_before_it_is_set_up(admin, isolated, values):
     assert r.status_code == 200  # moving back always works
 
 
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://voice.example.test", True),
+        ("http://localhost:7861", True),
+        ("http://127.0.0.1:7861", True),
+        ("http://voice.example.test", False),  # an https page can't call it
+        ("voice.example.test", False),
+        ("ftp://voice.example.test", False),
+        ("https://", False),
+    ],
+)
+def test_only_a_safe_voice_service_address_counts_as_set_up(isolated, url, ok):
+    write_env(isolated, VOICE_TOKEN_SECRET=SECRET, VOICE_SERVICE_URL=url)
+    assert try_page.own_stack_ready() is ok
+
+
+def test_an_unsafe_address_never_uses_up_a_call(client, isolated):
+    write_env(isolated, VOICE_TOKEN_SECRET=SECRET, VOICE_SERVICE_URL="http://voice.example.test")
+    set_stack("own")
+    r = client.post(f"/api/try/{DEMO}/start")
+    assert r.status_code == 503 and r.json()["code"] == "VOICE_NOT_CONFIGURED"
+    conn = db.connect_unchecked()
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'web_call_started'").fetchone()[
+            0
+        ]
+    finally:
+        conn.close()
+    assert n == 0
+
+
 def test_admin_switch_refuses_bad_input(admin):
     tid = demo_tid()
     r = admin.put(f"/api/admin/businesses/{tid}/voice-stack", json={"voice_stack": "pipecat"})

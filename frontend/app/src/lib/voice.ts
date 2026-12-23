@@ -238,7 +238,7 @@ export async function startOwnCall(
 ): Promise<VoiceCall> {
   if (signal?.aborted) throw new CallCancelled();
   const service = safeVoiceUrl(url);
-  if (!service) throw new Error("This business's voice agent isn't set up correctly. Please tell the clinic.");
+  if (!service) throw new Error("This business's voice agent isn't set up correctly. Please tell the business.");
   let mic: MediaStream;
   try {
     mic = await navigator.mediaDevices.getUserMedia({
