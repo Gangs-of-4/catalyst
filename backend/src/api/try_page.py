@@ -46,6 +46,11 @@ def voice_service_url() -> str:
     return env("VOICE_SERVICE_URL").rstrip("/")
 
 
+def own_stack_ready() -> bool:
+    """Both settings our own voice stack needs: where the service is, and the token secret."""
+    return bool(voice_service_url()) and call_token.configured()
+
+
 def voice(conn: db.Conn, t: db.Row) -> dict | None:
     """What the browser needs to start a web call to this business, or None if it can't.
 
@@ -53,10 +58,8 @@ def voice(conn: db.Conn, t: db.Row) -> dict | None:
     - `vapi`: the assistant is the business's own (its row); for the demo clinic only, while its
       row has none, the original one in .env (contracts.md §1.10).
     - `own`: our voice service. The URL and the call token come from `/start`, after the caps."""
-    if cs.voice_stack(cs.load(conn)) == "own":
-        if not (voice_service_url() and call_token.configured()):
-            return None
-        return {"stack": "own"}
+    if tenancy.voice_stack(conn) == "own":
+        return {"stack": "own"} if own_stack_ready() else None
     public_key = env("VAPI_PUBLIC_KEY")
     assistant = t["vapi_assistant_id"] or (
         env("VAPI_ASSISTANT_ID") if uses_env_assistant(conn, t) else ""
@@ -132,6 +135,7 @@ def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
             "INSERT INTO events (tenant_id, type, created_at) VALUES (?, ?, ?)",
             (conn.tid, CALL_EVENT, db.stamp()),
         )
+    # TODO(V8, #87): a neutral name for this limit; it reads VAPI_MAX_CALL_SECONDS for both stacks.
     max_seconds = vapi.max_call_seconds()
     if stack["stack"] != "own":
         return {"stack": "vapi", "max_call_seconds": max_seconds}

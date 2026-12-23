@@ -17,8 +17,7 @@ from pydantic import BaseModel, Field
 
 from .. import accounts, analytics
 from ..core import db, tenancy
-from ..core import settings as cs
-from . import sync
+from . import sync, try_page
 from .deps import cookie_secure, require_csrf_header
 from .errors import ApiError
 from .feedback import TYPES
@@ -152,7 +151,7 @@ def business_detail(tenant_id: str) -> dict:
 def _voice_stack(tenant_id: str) -> str:
     conn = db.connect_unchecked()
     try:
-        return cs.voice_stack(cs.load(conn.for_tenant(tenant_id)))
+        return tenancy.voice_stack(conn.for_tenant(tenant_id))
     finally:
         conn.close()
 
@@ -164,15 +163,21 @@ class VoiceStackIn(BaseModel):
 @router.put("/businesses/{tenant_id}/voice-stack", dependencies=[Depends(require_admin)])
 def set_voice_stack(tenant_id: str, body: VoiceStackIn) -> dict:
     """Move one business between Vapi and our own voice stack (ADR-0040, issue #85). Team only:
-    voice-stack.md V8 moves the demo first, then one partner, then all. `vapi` moves it back."""
+    voice-stack.md V8 moves the demo first, then one partner, then all. `vapi` moves it back, and
+    always works. `own` is refused while the voice service isn't set up, because the business's call
+    button would just disappear."""
     conn = db.connect_unchecked()
     try:
         if tenancy.get(conn, tenant_id) is None:
             raise ApiError(404, "NOT_FOUND", "No such business.")
-        scoped = conn.for_tenant(tenant_id)
-        s = cs.load(scoped)
-        s["voice_stack"] = body.voice_stack
-        cs.save(scoped, s)
+        if body.voice_stack == "own" and not try_page.own_stack_ready():
+            raise ApiError(
+                503,
+                "VOICE_NOT_CONFIGURED",
+                "Set VOICE_SERVICE_URL and VOICE_TOKEN_SECRET before moving a business to our"
+                " own stack.",
+            )
+        tenancy.set_voice_stack(conn.for_tenant(tenant_id), body.voice_stack)
     finally:
         conn.close()
     return {"voice_stack": body.voice_stack}

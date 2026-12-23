@@ -31,10 +31,7 @@ def demo_tid():
 def set_stack(stack):
     conn = db.connect_unchecked()
     try:
-        scoped = conn.for_tenant(demo_tid())
-        s = cs.load(scoped)
-        s["voice_stack"] = stack
-        cs.save(scoped, s)
+        tenancy.set_voice_stack(conn.for_tenant(demo_tid()), stack)
     finally:
         conn.close()
 
@@ -42,7 +39,7 @@ def set_stack(stack):
 def stack_now():
     conn = db.connect_unchecked()
     try:
-        return cs.voice_stack(cs.load(conn.for_tenant(demo_tid())))
+        return tenancy.voice_stack(conn.for_tenant(demo_tid()))
     finally:
         conn.close()
 
@@ -97,7 +94,9 @@ def test_changed_payload_is_refused(isolated):
         call_token.verify(forged)
 
 
-@pytest.mark.parametrize("token", [None, "", "abc", "abc.", ".abc", "a.b.c"])
+@pytest.mark.parametrize(
+    "token", [None, "", "abc", "abc.", ".abc", "a.b.c", "abc.\u00e9", "\ud800.abc"]
+)
 def test_malformed_tokens_are_refused(isolated, token):
     write_env(isolated, VOICE_TOKEN_SECRET=SECRET)
     with pytest.raises(call_token.BadToken):
@@ -120,9 +119,27 @@ def test_no_tokens_without_a_long_secret(isolated, secret):
 @pytest.mark.parametrize(
     ("value", "stack"), [(None, "vapi"), ("vapi", "vapi"), ("own", "own"), ("pipecat", "vapi")]
 )
-def test_missing_or_unknown_stack_means_vapi(value, stack):
-    s = {} if value is None else {"voice_stack": value}
-    assert cs.voice_stack(s) == stack
+def test_missing_or_unknown_stack_means_vapi(client, value, stack):
+    if value is not None:  # written straight to the table, as an old or broken row would be
+        conn = db.connect_unchecked()
+        try:
+            with conn:
+                conn.for_tenant(demo_tid()).execute(
+                    "INSERT INTO voice_stacks (tenant_id, stack, updated_at) VALUES (?, ?, ?)",
+                    (demo_tid(), value, db.stamp()),
+                )
+        finally:
+            conn.close()
+    assert stack_now() == stack
+
+
+def test_unknown_stack_is_refused_in_code(client):
+    conn = db.connect_unchecked()
+    try:
+        with pytest.raises(ValueError):
+            tenancy.set_voice_stack(conn.for_tenant(demo_tid()), "pipecat")
+    finally:
+        conn.close()
 
 
 # --- the try page ------------------------------------------------------------------------------
@@ -197,7 +214,8 @@ def admin(isolated, monkeypatch):
         yield c
 
 
-def test_admin_switches_the_stack_and_back(admin):
+def test_admin_switches_the_stack_and_back(admin, isolated):
+    write_env(isolated, VOICE_TOKEN_SECRET=SECRET, VOICE_SERVICE_URL=URL)
     tid = demo_tid()
     assert admin.get(f"/api/admin/businesses/{tid}").json()["voice_stack"] == "vapi"
     r = admin.put(f"/api/admin/businesses/{tid}/voice-stack", json={"voice_stack": "own"})
@@ -206,6 +224,17 @@ def test_admin_switches_the_stack_and_back(admin):
     assert admin.get(f"/api/admin/businesses/{tid}").json()["voice_stack"] == "own"
     admin.put(f"/api/admin/businesses/{tid}/voice-stack", json={"voice_stack": "vapi"})
     assert stack_now() == "vapi"
+
+
+@pytest.mark.parametrize("values", [{}, {"VOICE_SERVICE_URL": URL}, {"VOICE_TOKEN_SECRET": SECRET}])
+def test_admin_cant_pick_own_before_it_is_set_up(admin, isolated, values):
+    write_env(isolated, **values)
+    tid = demo_tid()
+    r = admin.put(f"/api/admin/businesses/{tid}/voice-stack", json={"voice_stack": "own"})
+    assert r.status_code == 503 and r.json()["code"] == "VOICE_NOT_CONFIGURED"
+    assert stack_now() == "vapi"
+    r = admin.put(f"/api/admin/businesses/{tid}/voice-stack", json={"voice_stack": "vapi"})
+    assert r.status_code == 200  # moving back always works
 
 
 def test_admin_switch_refuses_bad_input(admin):
@@ -227,4 +256,20 @@ def test_an_owner_settings_save_keeps_the_stack(owner):
     set_stack("own")
     body = {**current(owner), "voice_stack": "vapi"}  # an owner can't pick it, even by sending it
     assert owner.put("/api/settings", json=body).status_code == 200
+    assert stack_now() == "own"
+
+
+def test_a_settings_save_started_before_the_switch_keeps_it(owner):
+    """The race from the #93 review: an owner's save loads the settings, the team switches, then
+    the save writes the settings it loaded. The switch must survive, and the owner's change too."""
+    conn = db.connect_unchecked()
+    try:
+        scoped = conn.for_tenant(demo_tid())
+        s = cs.load(scoped)  # the owner's save has read the settings
+        set_stack("own")  # the team switches meanwhile
+        s["name"] = "Renamed Clinic"
+        cs.save(scoped, s)  # the owner's save finishes
+        assert cs.load(scoped)["name"] == "Renamed Clinic"
+    finally:
+        conn.close()
     assert stack_now() == "own"

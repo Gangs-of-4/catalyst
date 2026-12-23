@@ -152,8 +152,33 @@ def delete(conn: db.Conn, tid: str) -> None:
         scoped.execute("DELETE FROM activity WHERE tenant_id = ?", (tid,))
         scoped.execute("DELETE FROM sessions WHERE tenant_id = ?", (tid,))
         conn.execute("DELETE FROM tenant_whatsapp_numbers WHERE tenant_id = ?", (tid,))
+        scoped.execute("DELETE FROM voice_stacks WHERE tenant_id = ?", (tid,))
         scoped.execute("DELETE FROM users WHERE tenant_id = ?", (tid,))
         conn.execute("DELETE FROM tenants WHERE id = ?", (tid,))
+
+
+# Which voice stack runs a business's calls (ADR-0040, issue #85). Only our team changes it, through
+# the admin API. Kept out of the settings JSON so an owner's save can't undo a switch, or the reverse.
+VOICE_STACKS = ("vapi", "own")
+
+
+def voice_stack(conn: db.Conn) -> str:
+    """This business's voice stack. No row, or an unknown value, means Vapi."""
+    row = conn.execute("SELECT stack FROM voice_stacks WHERE tenant_id = ?", (conn.tid,)).fetchone()
+    return row["stack"] if row and row["stack"] in VOICE_STACKS else "vapi"
+
+
+def set_voice_stack(conn: db.Conn, stack: str) -> None:
+    """One statement, so a switch made at the same moment as another save is never lost."""
+    if stack not in VOICE_STACKS:
+        raise ValueError("unknown voice stack")
+    with conn:
+        conn.execute(
+            "INSERT INTO voice_stacks (tenant_id, stack, updated_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (tenant_id) DO UPDATE SET stack = excluded.stack,"
+            " updated_at = excluded.updated_at",
+            (conn.tid, stack, db.stamp()),
+        )
 
 
 def load_settings(conn: db.Conn) -> dict:

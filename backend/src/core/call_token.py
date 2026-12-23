@@ -82,6 +82,8 @@ def verify(token: str | None, now: float | None = None) -> dict:
     key = _secret()
     if key is None:
         raise BadToken("not configured")
+    if not (token or "").isascii():  # base64url is ASCII; anything else can't be ours
+        raise BadToken("malformed")
     payload, dot, sig = (token or "").partition(".")
     if not (payload and dot and sig):
         raise BadToken("malformed")
