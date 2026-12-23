@@ -31,5 +31,5 @@ Run these before heavy building. Each spike answers one question with evidence. 
   1. Measure the time from end of caller speech to the first audio of the reply, over 20+ turns; report p50 and p95.
   2. Have a few older people listen to sample calls and say whether they'd stay on the line.
 - **Target:** under ~1 s (C2). ADR-0015 assumed 1.2–2 s for self-hosted.
-- **Feeds:** D1, ADR-0015.
-- **Owner:** TBD · **Result:** _pending_ · **Decision:** _pending_
+- **Feeds:** D1, ADR-0015, ADR-0040.
+- **Owner:** TBD · **Result:** partial, 22 Dec 2026: Pipecat + Sarvam prototype, 12 calls by fake patients, median 1.57 s and p90 2.32 s (`voice-stack.md` §2). Not done: real callers, older listeners, a phone line. · **Decision:** _pending_

@@ -10,7 +10,7 @@ An AI front-desk assistant for small Indian businesses. It answers the phone the
 
 **Demo build (`feat/demo-mvp`).** A working, demo-able clinic voice agent for a fictional Lucknow dental clinic. A prospect opens our web page and talks to the agent in Hindi, English or Hinglish, then watches a booking appear in the clinic's register. The receptionist runs the day from `/desk`, and the doctor controls the schedule from WhatsApp. The demo takes shortcuts (SQLite, plain HTML pages, web calls, a post-call safety flag instead of the in-call guard), each recorded in **ADR-0035** with a "before the first real clinic pilot" revisit trigger. **It must not take real patient calls.**
 
-The voice stack is decided (Vapi, ADR-0029). A real pilot number (D2, ADR-0030) is still open.
+The voice stack today is Vapi (ADR-0029); our own stack will replace it (ADR-0040, `context/voice-stack.md`). A real pilot number (D2, ADR-0030) is still open.
 
 ## Where to read
 
