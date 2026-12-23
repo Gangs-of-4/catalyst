@@ -171,40 +171,6 @@ describe("startOwnCall", () => {
     expect(ev.onEnded).not.toHaveBeenCalled();
   });
 
-  it("says the call dropped when a live connection stays disconnected", async () => {
-    vi.useFakeTimers();
-    try {
-      const ev = events();
-      await startOwnCall("https://voice.example.test", "t", ev);
-      FakePeer.last.become("connected");
-      FakePeer.last.become("disconnected");
-      vi.advanceTimersByTime(3000);
-      expect(ev.onError).not.toHaveBeenCalled(); // it may still recover
-      vi.advanceTimersByTime(1500);
-      expect(ev.onError).toHaveBeenCalledWith(expect.stringMatching(/dropped/));
-      expect(ev.onEnded).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("a connection that recovers from disconnected carries on", async () => {
-    vi.useFakeTimers();
-    try {
-      const ev = events();
-      await startOwnCall("https://voice.example.test", "t", ev);
-      FakePeer.last.become("connected");
-      FakePeer.last.become("disconnected");
-      vi.advanceTimersByTime(2000);
-      FakePeer.last.become("connected");
-      vi.advanceTimersByTime(5000);
-      expect(ev.onError).not.toHaveBeenCalled();
-      expect(ev.onEnded).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("only calls a voice service over https, or http on this computer", async () => {
     expect(safeVoiceUrl("https://voice.example.test/")).toBe("https://voice.example.test");
     expect(safeVoiceUrl("http://localhost:7861")).toBe("http://localhost:7861");

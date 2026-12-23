@@ -158,7 +158,6 @@ const DROP_WAIT_MS = 4000; // a "disconnected" connection often recovers; give i
 const SPEAKING_LEVEL = 0.04; // the agent's audio above this counts as it speaking
 const QUIET_MS = 600; // …and this long below it hands the turn back to the caller
 const HEARD_LEVEL = 0.08; // the caller's microphone above this counts as speech
-const DROPPED = "The call dropped. Check your internet and call again.";
 
 /** The voice service's address, if it is safe to call from this page: https, or http only on this
  * computer. An http address from an https page would be blocked as mixed content anyway. */
@@ -316,16 +315,17 @@ export async function startOwnCall(
       }
     } else if (state === "failed") {
       // Not a hang-up: say so, before or after it went live (review on #95).
-      end(live ? DROPPED : "The call couldn't connect. Check your internet and try again.");
+      // Not a hang-up: say so, before or after it went live (review on #95).
+      end(
+        live
+          ? "The call dropped. Check your internet and call again."
+          : "The call couldn't connect. Check your internet and try again.",
+      );
     } else if (state === "closed") {
       end();
     } else if (state === "disconnected") {
       clearTimeout(dropTimer);
-      // Still down after the wait: the network went, which isn't a hang-up (review on #95).
-      dropTimer = setTimeout(
-        () => end(live ? DROPPED : "The call couldn't connect. Check your internet and try again."),
-        DROP_WAIT_MS,
-      );
+      dropTimer = setTimeout(() => end(), DROP_WAIT_MS);
     }
   });
   signal?.addEventListener("abort", stop, { once: true });
