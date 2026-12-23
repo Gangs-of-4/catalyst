@@ -9,6 +9,7 @@
 | `pipeline.py` | One call, with every setting we measured |
 | `turns.py` | Waits when a mobile number is unfinished |
 | `spoken_guard.py` | The safety guard, between the model and the voice |
+| `late_results.py` | Finishes a tool the caller talked over, and tells the model its real result |
 | `usage.py` | Cost, delays and errors of a call |
 | `server.py`, `local.html` | The service, and a local page to try it |
 

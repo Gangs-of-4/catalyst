@@ -20,6 +20,7 @@ from pipecat.frames.frames import (  # noqa: E402
 from pipecat.processors.aggregators.llm_context import LLMContext  # noqa: E402
 from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
 from pipecat.tests.utils import SleepFrame, run_test  # noqa: E402
+from pipecat.transports.smallwebrtc import request_handler  # noqa: E402
 
 from src.agents.voice_call import EMPTY_REPLY, SAY_AGAIN, VoiceCall  # noqa: E402
 from src.providers.voice_orchestrator.pipecat import server  # noqa: E402
@@ -204,6 +205,41 @@ def test_offers_arriving_together_cannot_pass_the_call_limit(conn, monkeypatch):
     got = asyncio.run(go())
     assert sorted(getattr(r, "status_code", 200) for r in got) == [200, 200, 503, 503, 503, 503]
     assert server._connecting == 0, "a failed or finished offer gives its line back"
+
+
+def test_pipecat_starts_the_call_before_it_answers_the_offer(monkeypatch):
+    """`_connect` counts on this: the call is in `_calls` before the line it reserved is given back,
+    however long starting takes. Fails if a Pipecat upgrade changes it."""
+
+    class Connection:
+        pc_id = "pc1"
+
+        def __init__(self, **_):
+            pass
+
+        def event_handler(self, _name):
+            return lambda f: f
+
+        async def initialize(self, **_):
+            pass
+
+        def get_answer(self):
+            return {"sdp": "v=0", "type": "answer", "pc_id": self.pc_id}
+
+    monkeypatch.setattr(request_handler, "SmallWebRTCConnection", Connection)
+    order = []
+
+    async def start(_connection):
+        await asyncio.sleep(0.05)
+        order.append("started")
+
+    async def go():
+        ask = request_handler.SmallWebRTCRequest(sdp="v=0", type="offer")
+        await request_handler.SmallWebRTCRequestHandler().handle_web_request(ask, start)
+        order.append("answered")
+
+    asyncio.run(go())
+    assert order == ["started", "answered"]
 
 
 def test_refusals_come_before_any_connection(client, conn, monkeypatch):

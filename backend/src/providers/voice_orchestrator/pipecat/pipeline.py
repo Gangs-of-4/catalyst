@@ -23,7 +23,10 @@ from pipecat.turns.user_start import ExternalUserTurnStartStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from ....agents.listening import HOLD_S, speakable
+from ....agents.tools import FAILOVER
 from ....agents.voice_call import VoiceCall
+from ....core.log import log
+from .late_results import LATE_WAIT_S, LateResults, PatientLLM
 from .spoken_guard import SpokenGuard
 from .turns import PatientTurnStop, last_exchange
 from .usage import Usage
@@ -65,8 +68,8 @@ def _hear(api_key: str) -> SarvamRealtimeSTTService:
     )
 
 
-def _think(api_key: str, system: str) -> SarvamLLMService:
-    return SarvamLLMService(
+def _think(api_key: str, system: str) -> PatientLLM:
+    return PatientLLM(
         api_key=api_key,
         retry_on_timeout=True,  # a request that hangs is sent again, once
         retry_timeout_secs=5.0,
@@ -117,6 +120,8 @@ def build(
     usage = Usage()
     context = LLMContext(tools=_schemas(call))
     llm = _think(api_key, call.system)
+    late = llm.late = LateResults(context, LATE_WAIT_S)
+    guard = SpokenGuard(call)
     user, assistant = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
@@ -138,7 +143,7 @@ def build(
                 _hear(api_key),
                 user,
                 llm,
-                SpokenGuard(call),
+                guard,
                 _speak(api_key, call.voice),
                 audio_out,
                 assistant,
@@ -153,24 +158,29 @@ def build(
 
     async def tool(params):
         if params.function_name == "end_call":
+            if not_yet := await guard.before_ending(params.tool_call_id, late.running):
+                await params.result_callback(not_yet)
+                return
             await params.result_callback(
                 "OK", properties=FunctionCallResultProperties(run_llm=False)
             )
             await worker.stop_when_done()
             return
-        usage.tools_running += 1
-        began = time.monotonic()
-        try:
-            result = await asyncio.to_thread(
-                call.run_tool,
-                params.tool_call_id,
-                params.function_name,
-                dict(params.arguments or {}),
-            )
-        finally:
-            usage.tools_running -= 1
-            usage.tool_seconds.append(time.monotonic() - began)
-        await params.result_callback(result)
+        name, args = params.function_name, dict(params.arguments or {})
+
+        async def work() -> str:
+            usage.tools_running += 1
+            began = time.monotonic()
+            try:
+                return await asyncio.to_thread(call.run_tool, params.tool_call_id, name, args)
+            except Exception as e:  # the type only. The model must hear back, or nobody speaks
+                log.error("voice: call %s tool failed: %s", call.call_id, type(e).__name__)
+                return FAILOVER
+            finally:
+                usage.tools_running -= 1
+                usage.tool_seconds.append(time.monotonic() - began)
+
+        await params.result_callback(await late.run(params.tool_call_id, work))
 
     for f in call.schemas:
         llm.register_function(f["name"], tool)

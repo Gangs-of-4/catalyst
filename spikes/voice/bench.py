@@ -117,10 +117,10 @@ async def one_call(key: str) -> dict:
     async def agent_done(since: float, limit: float = 40) -> bool:
         """Wait until the agent has answered and then been quiet, with nothing still running."""
         while time.monotonic() - since < limit:
+            if stats.errors:  # first: a broken pipeline also ends
+                raise RuntimeError(stats.errors[0])
             if running.done():
                 return True
-            if stats.errors:
-                raise RuntimeError(stats.errors[0])
             last = spoken_at[-1][1] if spoken_at else 0
             busy = stats.thinking or stats.tools_running
             if last > since and time.monotonic() - last > 2.0 and not busy:
