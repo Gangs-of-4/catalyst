@@ -135,8 +135,8 @@ One task, one PR. Each task has an issue with its owner. To swap a task, change 
 | **V5** | **Server.** Pick a host (§7), run the voice service with HTTPS, a health check and automatic restart. Deploy from GitHub Actions after CI, like the backend | A call works over mobile data, not only Wi-Fi; a merge deploys it | V3 | Ajit2908 (#84) |
 | **V6** | **Connect the web app.** Call token, `voice_stack` setting, and the second stack inside `lib/voice.ts` | The demo clinic can switch between stacks with one setting; caps still hold | V4, V5 | Abhishek-Singh-2008 (#85) |
 | **V7** | **Never go silent.** Low-credit and Sarvam-down alerts to the team; a spoken apology plus an urgent callback in the call; new calls fall back to Vapi while we still have it | Tested by using a bad key: the caller hears a line and the team gets an alert | V4, V6 | Abhishek-Singh-2008 (#86) |
-| **V8** | **Prove it, then switch.** Pass the gate below, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | Team (#87) |
-| **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | Coder-Vinay-Arc (#88) |
+| **V8** | **Prove it, then switch.** Pass the gate below, then 10 calls by real people on real phones with noise, then several calls at once. Demo first, then one partner, then all | Results written in `context/spikes.md` (S3); **Sarvam's data retention is set on the team's workspace before the first partner call** (it can't be applied backwards, §7); every business is on `own`; Vapi is kept for two quiet weeks, then removed | V2–V7 | Team (#87) |
+| **V9** | **Phone number** through `TelephonyProvider`. Pipecat supports Exotel's audio stream (VERIFY). **We have no registered business**, and Plivo and Exotel ask for one (GST, Certificate of Incorporation or Udyam, VERIFY); Edesy may accept PAN and Aadhaar (VERIFY, no independent reviews found). Transfers go to contact-chain mobiles only | Spike S1 passes on our stack | D2, V8 | Coder-Vinay-Arc (#88) |
 
 **False confirmations (part of V2).** The model can say "booking ho gayi" without calling `book`, and then the patient comes for a slot that doesn't exist. So the guard also needs to know what the tools did in this call.
 
@@ -153,7 +153,7 @@ One task, one PR. Each task has an issue with its owner. To swap a task, change 
 
 If it fails, change only the language model and keep Sarvam for speech.
 
-**Start with V1 and V2.** They don't depend on each other, and V2 also helps the Vapi route, which needs the same guard.
+**Start with V1 and V2.** They don't depend on each other. V2 also helps Vapi calls today, through the shared phrase list in the check after each call. Don't build the guard into live Vapi calls: real patient calls wait for our own stack (V8).
 
 ---
 
@@ -172,7 +172,7 @@ Don't settle these in code. Write a Proposed ADR or ask the team.
 
 ## 8. How this fits the other plans
 
-- **PR #70 (pilot-ready week)** tunes the agent on Vapi. A1 (test calls), A5 (prompt), B1 (safety suite) and C-3 (failover) help both stacks. A3, A4 and A6 tune Vapi's own voice, turn taking and transcriber, so that work is lost when we switch. Its author will update #70 to match. Whichever PR merges second must check that `CLAUDE.md` gives agents one instruction, not two. B2 there is a guard for Vapi's custom-LLM route; build the check itself in `safety/guard.py` so both stacks share it.
+- **PR #70 (pilot-ready week)** now follows this design. It keeps A1 (test calls), A2 (the Vapi stall, while Vapi is live), A5 (prompt), B1 (safety suite) and C-3 (failover), and its B2 is V2. Whichever PR merges second must check that `CLAUDE.md` gives agents one instruction, not two.
 - **Issue #71, Part B** puts Sarvam's voice inside Vapi. This design replaces it.
 - **ADR-0029** (Vapi) is the interim stack. It becomes Superseded when V8 is done.
 

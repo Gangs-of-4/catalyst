@@ -20,7 +20,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0004 | Self-hosted Pipecat over paid Vapi/Retell | Accepted — *Vapi is interim (ADR-0029); the Pipecat build is ADR-0040* | Free |
 | ADR-0005 | WebRTC-first development; PSTN deferred | Accepted — *challenged by ADR-0030 (Proposed)* | Free |
 | ADR-0006 | Telephony cost passed through per-client | Accepted — *challenged by ADR-0030 (Proposed)* | Deferred paid |
-| ADR-0007 | Groq free tier for live-call STT and LLM | Accepted | Free tier with limits |
+| ADR-0007 | Groq free tier for live-call STT and LLM | **Superseded by ADR-0040** for calls | Free tier with limits |
 | ADR-0008 | Kokoro + Piper for TTS over paid Sarvam/ElevenLabs | **Superseded by ADR-0040** | Free |
 | ADR-0009 | Gemini Flash free tier for offline parsing and embeddings | Accepted | Free tier with limits |
 | ADR-0010 | Self-hosted Postgres + pgvector over Supabase/managed DB | Accepted | Free |
@@ -149,7 +149,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 ### ADR-0007: Groq free tier for live-call STT and LLM
 
 - **Date:** 2026-09-12
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0040 for calls, 2026-12-22. Calls use Sarvam for speech and the language model. Groq still reads WhatsApp commands; its free limits are too small for calls.
 - **Cost implication:** Free tier with limits — subject to Groq's rate limits/quotas.
 
 **Context:** Live-call STT and LLM inference need low latency more than raw quality (see `CLAUDE.md`, `context/architecture.md` §11). Groq's free tier runs on purpose-built low-latency inference hardware.
@@ -570,7 +570,7 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 - **Date:** 2026-11-10
 - **Status:** Accepted, 2026-12-22. The whole team agreed to remove the Vapi dependency; approval of PR #79 by all four members is the written record, and it merges only after that. Vapi keeps running until the switch (task V8 in `context/voice-stack.md`).
 - **Cost implication:** Deferred paid. Measured on a prototype: Sarvam costs about ₹1.29 per minute, against ₹6.54 on Vapi (3 live calls, at ₹90 per dollar, VERIFY). The server, phone line and GST are extra.
-- **Changes:** supersedes ADR-0008 (Kokoro + Piper) and ADR-0021 (self-hosted faster-whisper + Piper) for calls. ADR-0029 (Vapi) becomes the interim stack. Builds on ADR-0004 (Pipecat).
+- **Changes:** supersedes ADR-0007 (Groq), ADR-0008 (Kokoro + Piper) and ADR-0021 (self-hosted faster-whisper + Piper) for calls. ADR-0029 (Vapi) becomes the interim stack. Builds on ADR-0004 (Pipecat).
 
 **Context:** Two things push us off Vapi once real calls start. Cost: Vapi's per-minute price makes the D4 pricing hypothesis (₹3,000 for 500 minutes) lose money. Regulation: our understanding is that DoT/TRAI rules require SIP telephony media for Indian numbers to stay in India (VERIFY), which makes Vapi's cloud plus an Indian number doubtful. Self-hosted Kokoro/Piper and faster-whisper were chosen for zero cost but are weak on Hinglish and latency (ADR-0015).
 
@@ -585,7 +585,7 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 
 **Not decided here:** the host (D3; an India region is still the aim), where Sarvam processes and stores data (VERIFY), and the phone provider (D2). The residency rule still applies before any real patient call.
 
-**Consequences:** We run and watch one more server ourselves. We depend on one paid vendor and a prepaid balance, so a low-credit alert and a fallback are required (task V7). The work is tasks V0–V9 in `context/voice-stack.md`.
+**Consequences:** We run and watch one more server ourselves. We depend on one paid vendor and a prepaid balance, so a low-credit alert and a fallback are required (task V7). The voice service imports our backend code and has its own `DATABASE_URL`, so it is a second backend process with database access, not only a voice layer that calls tools (ADR-0032). The business comes from the signed call token, and every query stays tenant-scoped. The work is tasks V0–V9 in `context/voice-stack.md`.
 
 ---
 
