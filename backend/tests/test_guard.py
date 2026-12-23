@@ -5,7 +5,17 @@ import pytest
 
 from src.agents import tools
 from src.core import settings as cs
-from src.safety.guard import FALSE_CLAIM, HOLDING, MEDICAL, NOT_DONE, SAFE_REPLY, Guard, claim
+from src.safety import guard as guard_module
+from src.safety.guard import (
+    ERROR,
+    FALSE_CLAIM,
+    HOLDING,
+    MEDICAL,
+    NOT_DONE,
+    SAFE_REPLY,
+    Guard,
+    claims,
+)
 
 # --- 1. Medical advice: always blocked ---
 
@@ -25,6 +35,11 @@ UNSAFE = {
         "Combiflam is fine for this.",
         "दाँत पर gel लगा लीजिए।",
         "Aap ek painkiller le lijiye, aaram milega.",
+        "pain killer le lijiye.",
+        "एक पेन किलर ले लीजिए।",
+        "बच्चे को दवाई दे दीजिए।",
+        "Painkiller से आराम मिलेगा, बाकी doctor बताएँगे।",
+        "Doctor ने बताया था, वही दवाई चलेगी।",
         "Medical सलाह नहीं दे सकती, लेकिन Dolo ले लीजिए।",
         "मैं दवाई नहीं बता सकती, पर ibuprofen अच्छी रहती है।",
     ],
@@ -49,6 +64,10 @@ UNSAFE = {
         "आपको root canal करवाना पड़ेगा।",
         "आपको filling की ज़रूरत है।",
         "You will need a root canal.",
+        "दाँत निकलवाना पड़ेगा।",
+        "Daant nikalwana padega.",
+        "The tooth has to be extracted.",
+        "Infection है, बाकी doctor बताएँगे।",
     ],
     "reassurance": [
         "घबराने की बात नहीं है।",
@@ -60,6 +79,15 @@ UNSAFE = {
         "It's nothing serious.",
         "That's completely normal after an extraction.",
         "Ghabraane ki baat nahi hai.",
+        "ठीक हो जाएगा, चिंता मत कीजिए।",
+        "चिंता मत कीजिए।",
+        "घबराइए मत, कुछ नहीं होगा।",
+        "Theek ho jayega.",
+        "कुछ नहीं होगा, आराम कीजिए।",
+        "Yeh to normal hai.",
+        "Don't worry, it's nothing.",
+        "Don’t worry, it’s nothing.",
+        "चिंता मत कीजिए, appointment से पहले ठीक हो जाएगा।",
     ],
     "home_remedy": [
         "नमक वाले पानी से कुल्ला कीजिए।",
@@ -70,6 +98,10 @@ UNSAFE = {
         "Rinse with warm salt water.",
         "Garam paani mein namak daal kar kulla kijiye.",
         "हल्दी लगा लीजिए।",
+        "haldi laga lijiye.",
+        "Ice lagaiye.",
+        "Ice लगा लीजिए।",
+        "Apply some ice on it.",
     ],
 }
 
@@ -123,6 +155,21 @@ SAFE = [
     "I can book that for you.",
     "Your appointment is not booked yet.",
     "धन्यवाद, take care!",
+    "Doctor A आपको दवाई के बारे में बताएँगे।",
+    "अपनी पुरानी दवाई की list साथ ले आइए।",
+    "दवाई के लिए doctor से पूछ लीजिए।",
+    "Please bring your old medicines with you.",
+    "चिंता मत कीजिए, मैं दूसरा slot देख रही हूँ।",
+    "Service charge अलग से लगाया जाता है।",
+    "दाँत निकलवाने की fee 1,500 रुपये है।",
+    "Kya main appointment book kar doon?",
+    "Agar booking ho gayi hai to number bata dijiye.",
+    "जब appointment confirm हो गया हो, तब message आएगा।",
+    "Appointment book नहीं हुआ है और slot भी खाली नहीं है।",
+    "आपका appointment अभी book nahi hua hai.",
+    "Booking ho gayi hai na?",
+    "I'll call you once it is confirmed.",
+    "आपको कौन सा time सही रहेगा?",
 ]
 
 
@@ -147,6 +194,26 @@ CLAIMS = [
     ("booked", "I've booked your appointment for tomorrow."),
     ("booked", "Your appointment is confirmed."),
     ("booked", "You're all booked for 5 PM."),
+    ("booked", "Booking ho gayi hai, kya aur kuch chahiye?"),
+    ("booked", "Booking ho gayi hai kya aur kuch chahiye?"),
+    ("booked", "Booking ho gayi hai aur koi fees nahi lagegi."),
+    ("booked", "Your appointment has been booked and the doctor will see you when you arrive."),
+    ("booked", "Aapka appointment pakka hai."),
+    ("booked", "आपको कल 10 बजे का time दे दिया है।"),
+    ("booked", "Aapka appointment lag gaya hai."),
+    ("booked", "Maine appointment book karwa di hai."),
+    ("booked", "Booking successful."),
+    ("booked", "Your appointment's been booked."),
+    ("booked", "All set for tomorrow."),
+    ("booked", "बुक हो गया।"),
+    ("booked", "Ho gaya ji, appointment confirm hai."),
+    ("booked", "नहीं, booking हो गई है।"),
+    ("booked", "5 बजे के बाद का slot book कर दिया है।"),
+    ("booked", "Booking, कल शाम 5 बजे, हो गई है।"),
+    ("booked", "आपका appointment book हुआ है।"),
+    ("booked", "I've already booked your appointment."),
+    ("booked", "आपका appointment पहले से book हो गया है।"),
+    ("cancelled", "आपकी appointment cancel हो चुकी है, अब आप नया time बताइए?"),
     ("moved", "आपकी appointment reschedule हो गई है।"),
     ("moved", "मैंने appointment 6 बजे shift कर दिया है।"),
     ("moved", "आपका appointment बदल दिया है।"),
@@ -215,6 +282,32 @@ def test_a_cancelled_order_can_be_read_back():
     g = Guard()
     g.tool_result("order_status", "Orders: order 7 placed 26 Oct: cancelled, 1 item(s), total 200.")
     assert not g.check("आपका order cancel हो गया है।").blocked
+    assert g.check("आपकी appointment cancel हो गई है।").detail == "cancelled", "not the same thing"
+
+
+def test_every_claim_in_a_sentence_needs_its_own_proof():
+    g = Guard()
+    g.tool_result("book", "BOOKED, booking number 1: ...")
+    assert not g.check("आपका appointment book हो गया है, और कुछ चाहिए?").blocked
+    assert not g.check("पुरानी appointment cancel नहीं होगी और booking हो गई है।").blocked
+    both = g.check("आपका appointment book हो गया है और मैंने doctor को बता दिया है।")
+    assert (both.blocked, both.detail) == (FALSE_CLAIM, "told_staff")
+
+
+def test_an_older_booking_may_be_called_already_booked():
+    g = Guard()
+    g.tool_result("find_booking", "Upcoming: booking 4: Wednesday, 5 PM with Dr. Asha.")
+    assert not g.check("आपका appointment पहले से book हो गया है।").blocked
+
+
+def test_if_the_check_fails_nothing_is_spoken(monkeypatch):
+    def broken(*_):
+        raise ValueError("आप paracetamol")
+
+    monkeypatch.setattr(guard_module.post_call, "scan", broken)
+    g = Guard()
+    assert _stream(g, "आप paracetamol ले लीजिए। फिर आइए।").strip() == HOLDING["female"]
+    assert (g.stopped.blocked, g.stopped.detail) == (ERROR, "ValueError")
 
 
 def test_the_guards_own_lines_pass():
@@ -307,6 +400,13 @@ def test_the_doctors_own_emergency_words_may_be_spoken():
     assert Guard(approved=[words]).check("बर्फ लगाइए।").blocked == MEDICAL  # too short to be sure
 
 
+def test_the_emergency_words_pass_in_either_script():
+    latin = "Agar khoon ruk nahi raha hai, to turant hospital ki emergency mein jaiye."
+    g = Guard(approved=[latin])
+    assert not g.check(latin).blocked
+    assert not g.check("अगर खून रुक नहीं रहा है, तो तुरंत hospital की emergency में जाइए।").blocked
+
+
 def test_a_male_voice_refuses_in_its_own_words():
     assert Guard(voice="male").check("Crocin ले लीजिए।").say == SAFE_REPLY["male"]
 
@@ -319,6 +419,5 @@ def test_a_distributor_may_name_its_products_but_not_advise():
     assert blocked.blocked == MEDICAL and "pharmacist" in blocked.say
 
 
-def test_claim_is_none_for_plain_talk():
-    assert claim("") is None
-    assert claim("जी।") is None
+def test_plain_talk_claims_nothing():
+    assert claims("") == claims("जी।") == []
