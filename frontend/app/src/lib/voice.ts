@@ -296,7 +296,12 @@ export async function startOwnCall(
         events.onLive();
       }
     } else if (state === "failed") {
-      end(live ? undefined : "The call couldn't connect. Check your internet and try again.");
+      // Not a hang-up: say so, before or after it went live (review on #95).
+      end(
+        live
+          ? "The call dropped. Check your internet and call again."
+          : "The call couldn't connect. Check your internet and try again.",
+      );
     } else if (state === "closed") {
       end();
     } else if (state === "disconnected") {
