@@ -182,6 +182,8 @@ async def one_call(key: str) -> dict:
         say.put_nowait(speech)
         stopped = await asyncio.wait_for(said_done.get(), 60)  # a dead microphone fails loudly
         ok = await agent_done(stopped)
+        if not ok:
+            problems.append(f"no complete answer within 40 s: {line[:40]}")
         voiced = [s for s in spoken_at if s[0] > stopped]
         over = [s for s in spoken_at if began_line + 0.6 < s[0] < stopped]
         if over:

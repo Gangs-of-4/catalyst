@@ -37,7 +37,8 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from listen import PatientTurnStop, speakable
 from shop import SARVAM_API_KEY, Clinic, Guard
 
-# ₹, pay as you go, excluding GST. docs.sarvam.ai/api/getting-started/pricing, read 22 Dec 2026.
+# ₹, pay as you go, excluding GST. docs.sarvam.ai/api/getting-started/pricing, read 22 Dec 2026. VERIFY,
+# above all the cached-token price: it is 40 times cheaper than the normal one.
 # The model price is introductory until the end of 2026.
 STT_PER_MIN, TTS_PER_1000 = 0.49, 2.00
 LLM_IN, LLM_CACHED, LLM_OUT = 10 / 1e6, 0.25 / 1e6, 25 / 1e6

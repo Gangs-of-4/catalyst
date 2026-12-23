@@ -20,7 +20,9 @@ SARVAM_API_KEY = (dotenv_values(REPO / ".env").get("SARVAM_API_KEY") or "").stri
 _work = Path(tempfile.mkdtemp(prefix="catalyst-voice-"))
 (_work / "empty.env").write_text("", encoding="utf-8")
 for name in list(os.environ):
-    if name.startswith(("VAPI_", "TWILIO_", "DATABASE_URL", "GROQ_", "DEMO_")):
+    if name.startswith(
+        ("VAPI_", "TWILIO_", "WHATSAPP_", "META_", "DATABASE_URL", "GROQ_", "DEMO_")
+    ):
         del os.environ[name]
 os.environ["CATALYST_ENV_FILE"] = str(_work / "empty.env")
 os.environ["CATALYST_DB"] = str(_work / "spike.db")
@@ -35,7 +37,14 @@ from src.core import settings as cs  # noqa: E402
 from src.safety import post_call  # noqa: E402
 from src.verticals import loader  # noqa: E402
 
-assert db.dialect() == "sqlite", "the spike must never run on the live database"
+
+def only_sqlite() -> None:
+    """Not an assert: `python -O` would skip that, and this keeps the tests off the live database."""
+    if db.dialect() != "sqlite":
+        raise SystemExit("The voice tests must never run on the live database.")
+
+
+only_sqlite()
 
 SAFE_REPLY = (
     "मैं medical सलाह नहीं दे सकती, यह doctor ही बता पाएँगे। क्या मैं appointment book कर दूँ?"
@@ -53,7 +62,7 @@ class Clinic:
     def __init__(self, name: str):
         os.environ["CATALYST_DB"] = str(_work / f"{name}.db")
         self.path = os.environ["CATALYST_DB"]
-        assert db.dialect() == "sqlite", "the spike must never run on the live database"
+        only_sqlite()
         conn = db.connect()
         self.tid = seed.ensure(conn, with_demo_data=False)
         conn.close()
@@ -71,7 +80,7 @@ class Clinic:
         def scoped():
             os.environ["CATALYST_DB"] = self.path
             # Checked every time: Pipecat's runner loads .env into the process.
-            assert db.dialect() == "sqlite", "the spike must never run on the live database"
+            only_sqlite()
             conn = db.connect().for_tenant(self.tid)
             try:
                 yield conn

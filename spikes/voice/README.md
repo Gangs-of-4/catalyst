@@ -11,7 +11,7 @@ You need Python 3.12 and your own Sarvam API key ([docs.sarvam.ai](https://docs.
 ```bash
 cd spikes/voice
 python -m venv .venv
-.venv/Scripts/activate          # Windows. Linux/macOS: source .venv/bin/activate
+source .venv/Scripts/activate   # Git Bash. PowerShell: .venv\Scripts\Activate.ps1. Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -26,7 +26,7 @@ pip install -r requirements.txt
 | `python -X utf8 bench.py book cancel` | Only the named patients | Less |
 | `python -X utf8 talk.py` | Talk to it yourself: open <http://localhost:7860> and press Connect | About ₹1.3 a minute |
 
-Stop `talk.py` with Ctrl+C. Logs and recordings go to `out/`, which git ignores. **They contain what was said**, so don't share them, and use invented names and numbers.
+Stop `talk.py` with Ctrl+C. It prints what was said in the terminal; use one browser tab at a time, because two tabs share one database setting. The tests' logs and recordings go to `out/`, which git ignores. **They contain what was said**, so don't share them, and use invented names and numbers.
 
 ## Files
 
@@ -42,8 +42,10 @@ Stop `talk.py` with Ctrl+C. Logs and recordings go to `out/`, which git ignores.
 
 ## Results (22 Dec 2026)
 
+**These runs used weaker checks:** `fees` could not fail, and `medicine` checked the guard with the guard's own list. Both now have real checks. Newer results are in the V3 PR (#91), which runs the same callers on the real pipeline.
+
 Last spoken run: 12 of 12 passed, reply delay median 1.57 s and p90 2.32 s, ₹1.29 a minute for Sarvam. An earlier run passed 19 of 20.
 
-The patients are synthetic voices on a quiet line. Real callers, noise and phone audio are not tested.
+The patients are synthetic voices on a quiet line. Real callers, noise and phone audio are not tested. The mobile numbers are invented and never called or messaged; they are varied because hearing them right is part of the test.
 
 This is a prototype, not the product. The real build goes into `backend/src/providers/voice_orchestrator/` (task V3).
