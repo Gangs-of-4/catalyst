@@ -59,6 +59,8 @@ def isolated(tmp_path, monkeypatch):
         "GROQ_API_KEY",
         "VAPI_PRIVATE_KEY",
         "PUBLIC_URL",
+        "VOICE_TOKEN_SECRET",
+        "VOICE_SERVICE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
     # Tests rewrite .env freely, so the cookie secret comes from the process environment.

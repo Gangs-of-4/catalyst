@@ -78,13 +78,13 @@ def test_voice_is_the_businesses_own_assistant(client, isolated):
     assert client.get(f"/api/try/{pid}").json()["voice"] is None  # never the demo's assistant
     set_assistant(pid, "asst-own")
     voice = client.get(f"/api/try/{pid}").json()["voice"]
-    assert voice == {"public_key": "pk", "assistant_id": "asst-own"}
+    assert voice == {"stack": "vapi", "public_key": "pk", "assistant_id": "asst-own"}
 
 
 def test_demo_clinic_falls_back_to_the_env_assistant(client, isolated):
     env(isolated, VAPI_PUBLIC_KEY="pk", VAPI_ASSISTANT_ID="asst-demo")
     voice = client.get(f"/api/try/{DEMO}").json()["voice"]
-    assert voice == {"public_key": "pk", "assistant_id": "asst-demo"}
+    assert voice == {"stack": "vapi", "public_key": "pk", "assistant_id": "asst-demo"}
     assert client.post(f"/api/try/{DEMO}/start").status_code == 200
 
 
@@ -105,7 +105,7 @@ def test_per_business_daily_cap(client, isolated):
     env(isolated, VAPI_PUBLIC_KEY="pk", VAPI_ASSISTANT_ID="asst-demo", CALLS_PER_BUSINESS_PER_DAY=2)
     for _ in range(2):
         r = client.post(f"/api/try/{DEMO}/start")
-        assert r.status_code == 200 and r.json() == {"max_call_seconds": 180}
+        assert r.status_code == 200 and r.json() == {"stack": "vapi", "max_call_seconds": 180}
     r = client.post(f"/api/try/{DEMO}/start")
     assert r.status_code == 429 and r.json()["code"] == "MINUTES_USED_UP"
     assert "tomorrow" in r.json()["detail"]
