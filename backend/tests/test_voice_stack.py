@@ -1,11 +1,13 @@
 """Issue #85 (V6, backend part): the `voice_stack` setting, the signed call token, and the admin
 switch between Vapi and our own voice stack (ADR-0040, contracts.md §6.3)."""
 
+import httpx
 import pytest
 from conftest import APP_HEADERS
 from fastapi.testclient import TestClient
 from test_setup import current
 
+from src.api import try_page
 from src.core import call_token, db, tenancy
 from src.core import settings as cs
 from src.main import app
@@ -42,6 +44,25 @@ def stack_now():
         return tenancy.voice_stack(conn.for_tenant(demo_tid()))
     finally:
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def service(monkeypatch):
+    """Our voice service's /healthz, faked: healthy unless a test says otherwise. No network."""
+    state = {"body": {"ok": True, "calls": 0, "sarvam": "ok", "credit": "ok"}, "asked": 0}
+
+    def get(url, timeout):
+        state["asked"] += 1
+        assert url == URL + "/healthz" and timeout <= 2
+        if state["body"] is None:
+            raise httpx.ConnectError("down")
+        status = state.get("status", 200)
+        return httpx.Response(status, json=state["body"], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(try_page.httpx, "get", get)
+    monkeypatch.setitem(try_page._health, "at", float("-inf"))
+    monkeypatch.setitem(try_page._health, "up", None)
+    return state
 
 
 @pytest.fixture
@@ -196,7 +217,123 @@ def test_vapi_stack_gets_no_token(client, isolated):
     assert client.post(f"/api/try/{DEMO}/start").json() == {
         "stack": "vapi",
         "max_call_seconds": 180,
+        "public_key": "pk",
+        "assistant_id": "asst-demo",
     }
+    assert "token" not in client.post(f"/api/try/{DEMO}/start").json()
+
+
+# --- falling back to Vapi while our service is down (issue #86) --------------------------------
+
+
+def own_with_vapi(isolated):
+    write_env(
+        isolated,
+        VAPI_PUBLIC_KEY="pk",
+        VAPI_ASSISTANT_ID="asst-demo",
+        VOICE_TOKEN_SECRET=SECRET,
+        VOICE_SERVICE_URL=URL,
+    )
+    set_stack("own")
+
+
+@pytest.mark.parametrize("body", [None, {"ok": True, "calls": 1, "sarvam": "failing"}])
+def test_calls_go_to_vapi_while_our_service_is_down(client, isolated, service, body):
+    own_with_vapi(isolated)
+    service["body"] = body  # unreachable, or Sarvam failing
+    info = client.get(f"/api/try/{DEMO}").json()["voice"]
+    assert info == {
+        "stack": "vapi",
+        "public_key": "pk",
+        "assistant_id": "asst-demo",
+        "fallback": True,
+    }
+    started = client.post(f"/api/try/{DEMO}/start").json()
+    assert started["stack"] == "vapi" and started["assistant_id"] == "asst-demo"
+    assert "token" not in started
+
+
+def test_calls_come_back_to_our_stack_once_the_service_recovers(
+    client, isolated, service, monkeypatch
+):
+    own_with_vapi(isolated)
+    clock = [1000.0]
+    monkeypatch.setattr(try_page.time, "monotonic", lambda: clock[0])
+    service["body"] = {"ok": True, "calls": 0, "sarvam": "failing"}
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"
+    service["body"] = {"ok": True, "calls": 0, "sarvam": "ok"}  # cleared by itself after 10 min
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"  # still cached
+    clock[0] += try_page.HEALTH_TTL_S
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "own"
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, {"ok": False, "sarvam": "ok"}),  # answers, but says it isn't ok
+        (200, ["not", "a", "dict"]),
+        (503, {"ok": True, "sarvam": "ok"}),  # a non-200 never counts, whatever it says
+    ],
+)
+def test_only_a_clear_ok_answer_counts_as_up(client, isolated, service, status, body):
+    own_with_vapi(isolated)
+    service.update(status=status, body=body)
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "vapi"
+
+
+def test_an_outage_is_logged_once_not_per_call(client, isolated, service, monkeypatch, caplog):
+    own_with_vapi(isolated)
+    clock = [1000.0]
+    monkeypatch.setattr(try_page.time, "monotonic", lambda: clock[0])
+    client.post(f"/api/try/{DEMO}/start")  # healthy: the first answer sets the state
+    service["body"] = None
+    for _ in range(3):
+        clock[0] += try_page.HEALTH_TTL_S
+        client.post(f"/api/try/{DEMO}/start")
+    downs = [r for r in caplog.records if "voice service unavailable" in r.getMessage()]
+    assert len(downs) == 1
+
+
+def test_low_credit_alone_keeps_our_stack(client, isolated, service):
+    own_with_vapi(isolated)
+    service["body"] = {"ok": True, "calls": 0, "sarvam": "ok", "credit": "low"}
+    assert client.post(f"/api/try/{DEMO}/start").json()["stack"] == "own"
+
+
+def test_no_vapi_to_fall_back_to_means_no_call(client, isolated, service):
+    write_env(isolated, VOICE_TOKEN_SECRET=SECRET, VOICE_SERVICE_URL=URL)
+    set_stack("own")
+    service["body"] = None
+    assert client.get(f"/api/try/{DEMO}").json()["voice"] is None
+    assert client.post(f"/api/try/{DEMO}/start").json()["code"] == "VOICE_NOT_CONFIGURED"
+
+
+def test_the_service_is_asked_at_most_every_30_seconds(client, isolated, service):
+    own_with_vapi(isolated)
+    for _ in range(3):
+        client.post(f"/api/try/{DEMO}/start")
+    assert service["asked"] == 1
+
+
+def test_admin_sees_the_voice_service_status(admin, isolated, service):
+    assert admin.get("/api/admin/voice-status").json() == {"configured": False}
+    write_env(isolated, VOICE_TOKEN_SECRET=SECRET, VOICE_SERVICE_URL=URL)
+    service["body"] = {"ok": True, "calls": 2, "sarvam": "failing", "credit": "low"}
+    assert admin.get("/api/admin/voice-status").json() == {
+        "configured": True,
+        "reachable": True,
+        "sarvam": "failing",
+        "credit": "low",
+        "calls": 2,
+    }
+    try_page._health["at"] = float("-inf")
+    service["body"] = None
+    status = admin.get("/api/admin/voice-status").json()
+    assert status["reachable"] is False and status["sarvam"] == "unknown"
+
+
+def test_voice_status_needs_the_admin_login(client):
+    assert client.get("/api/admin/voice-status").status_code == 401
 
 
 # --- the admin switch --------------------------------------------------------------------------

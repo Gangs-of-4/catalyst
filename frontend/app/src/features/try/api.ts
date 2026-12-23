@@ -5,12 +5,13 @@
 import { api } from "@/lib/api";
 
 /** Vapi (the default), or our own voice service (ADR-0040, contracts.md §6.1, §6.3). */
-export type VapiVoice = { stack?: "vapi"; public_key: string; assistant_id: string };
+/** `fallback`: the business is on our own stack, but its service is down, so Vapi takes calls (#86). */
+export type VapiVoice = { stack?: "vapi"; public_key: string; assistant_id: string; fallback?: boolean };
 export type OwnVoice = { stack: "own" };
 
 /** `/start` on our own stack also gives the voice service's URL and a short-lived call token. */
 export type StartResult =
-  | { stack?: "vapi"; max_call_seconds: number }
+  | { stack?: "vapi"; max_call_seconds: number; public_key?: string; assistant_id?: string }
   | { stack: "own"; max_call_seconds: number; url: string; token: string };
 
 export type TryInfo = {

@@ -154,8 +154,24 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
       return;
     }
     if (cancelled()) return;
-    // The page and /start must agree on the stack: a switch in between would start the wrong call.
-    if ((started.stack === "own") !== own) {
+    // The page expected our own stack, but its service went down since (#86): /start sends the call
+    // to Vapi instead, with the assistant to call. The library loads now, after the call is counted.
+    let vapiTarget = voice.stack !== "own" ? voice : null;
+    if (own && started.stack !== "own" && started.public_key && started.assistant_id) {
+      vapiTarget = { public_key: started.public_key, assistant_id: started.assistant_id };
+      try {
+        await loadVoice();
+      } catch (err) {
+        if (cancelled()) return;
+        setState("idle");
+        setProblem({ kind: "other", message: err instanceof Error ? err.message : "The voice library didn't load." });
+        return;
+      }
+      if (cancelled()) return;
+    } else if (started.stack !== "own" && !vapiTarget) {
+      // /start's answer wins either way. The page loaded during an outage (Vapi) and the service is
+      // back: /start carries our own stack's URL and token, so that call starts (review on #98).
+      // Only a Vapi answer with no assistant to call can't be followed.
       setState("idle");
       setProblem({ kind: "voice", message: "This business's voice agent just changed. Reload the page and try again." });
       return;
@@ -183,8 +199,8 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
       const call =
         started.stack === "own"
           ? await startOwnCall(started.url, started.token, events, ctrl.signal)
-          : voice.stack !== "own"
-            ? await startCall(voice.public_key, voice.assistant_id, events, ctrl.signal)
+          : vapiTarget
+            ? await startCall(vapiTarget.public_key, vapiTarget.assistant_id, events, ctrl.signal)
             : null;
       if (!call) return;
       if (cancelled()) {

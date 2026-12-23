@@ -105,7 +105,12 @@ def test_per_business_daily_cap(client, isolated):
     env(isolated, VAPI_PUBLIC_KEY="pk", VAPI_ASSISTANT_ID="asst-demo", CALLS_PER_BUSINESS_PER_DAY=2)
     for _ in range(2):
         r = client.post(f"/api/try/{DEMO}/start")
-        assert r.status_code == 200 and r.json() == {"stack": "vapi", "max_call_seconds": 180}
+        assert r.status_code == 200 and r.json() == {
+            "stack": "vapi",
+            "max_call_seconds": 180,
+            "public_key": "pk",
+            "assistant_id": "asst-demo",
+        }
     r = client.post(f"/api/try/{DEMO}/start")
     assert r.status_code == 429 and r.json()["code"] == "MINUTES_USED_UP"
     assert "tomorrow" in r.json()["detail"]
