@@ -38,6 +38,7 @@ TENANT_TABLES = {
     "feedback",
     "activity",
     "voice_stacks",
+    "voice_spend",
 }
 _COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 _LITERALS = re.compile(r"'(?:[^']|'')*'")
@@ -76,6 +77,14 @@ CREATE TABLE IF NOT EXISTS voice_stacks (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
   stack TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+-- What each call on our own voice stack cost at Sarvam, in rupees (issue #86). Sarvam has no balance
+-- API (VERIFY), so the low-credit alert counts our own spend against the prepaid amount.
+CREATE TABLE IF NOT EXISTS voice_spend (
+  call_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  rupees REAL NOT NULL,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
