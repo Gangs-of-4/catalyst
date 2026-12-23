@@ -7,7 +7,17 @@ import { Field } from "@/components/field";
 import { PasswordInput } from "@/components/password-input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { adminLogin, type Business, FEEDBACK_CSV_URL, type FeedbackRow, getBusinesses, getFeedback } from "@/features/admin/api";
+import {
+  adminLogin,
+  type Business,
+  FEEDBACK_CSV_URL,
+  type FeedbackRow,
+  getBusinesses,
+  getFeedback,
+  getVoiceStatus,
+  type VoiceStatus,
+  voiceProblems,
+} from "@/features/admin/api";
 import { Dashboard } from "@/features/admin/dashboard";
 import { DecisionDialog, FeedbackCard } from "@/features/admin/feedback";
 import { BusinessCard, UsageTotals } from "@/features/admin/usage";
@@ -82,6 +92,7 @@ export function AdminPage() {
   const [filter, setFilter] = React.useState<FeedbackFilter>("undecided");
   const [deciding, setDeciding] = React.useState<FeedbackRow | null>(null);
   const [attempt, setAttempt] = React.useState(0);
+  const [voice, setVoice] = React.useState<VoiceStatus | null>(null);
 
   const onAuthError = React.useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -106,6 +117,16 @@ export function AdminPage() {
       });
     return () => ctrl.abort();
   }, [attempt, onAuthError]);
+
+  // Our voice service's health (#86). It never holds up the page: no answer means no banner.
+  React.useEffect(() => {
+    if (state !== "ready") return;
+    const ctrl = new AbortController();
+    getVoiceStatus(ctrl.signal)
+      .then(setVoice)
+      .catch(() => setVoice(null));
+    return () => ctrl.abort();
+  }, [state, attempt]);
 
   const reload = () => {
     setState("loading");
@@ -163,6 +184,12 @@ export function AdminPage() {
       {header}
       <main className="mx-auto flex max-w-4xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
         <h1 className="text-2xl font-semibold leading-tight tracking-tight">Team admin</h1>
+        {voiceProblems(voice).map((problem) => (
+          <p key={problem} role="alert" className="flex gap-2 rounded-md bg-destructive-soft px-3 py-2.5 text-sm text-destructive-text">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {problem}
+          </p>
+        ))}
 
         <div role="tablist" aria-label="Admin" className="flex gap-1 rounded-lg bg-muted p-1">
           {(

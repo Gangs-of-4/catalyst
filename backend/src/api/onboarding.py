@@ -5,7 +5,7 @@ its name, so a new template with the same modules needs no code here.
 """
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from .. import accounts, analytics
 from ..agents import instructions
@@ -14,7 +14,7 @@ from ..core import phone as ph
 from ..core import settings as cs
 from ..core.log import log
 from ..verticals import loader
-from .auth import EMAIL, set_session_cookie
+from .auth import set_session_cookie
 from .deps import require_csrf_header
 from .errors import ApiError, plain_fields
 from .setup import HHMM, Doctor, Faq, Service
@@ -27,22 +27,27 @@ CONSENT_VERSION = "2026-11-phase2-v1"
 
 
 class UserIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
+    name: str
     email: str = Field(max_length=200)
-    password: str = Field(max_length=200)
+    password: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return accounts.clean_name(v)
 
     @field_validator("email")
     @classmethod
     def _email(cls, v: str) -> str:
-        if not EMAIL.match(v.strip()):
+        if not accounts.valid_email(v):
             raise ValueError("Enter an email like name@example.com.")
         return v.strip()
 
     @field_validator("password")
     @classmethod
-    def _password(cls, v: str) -> str:
-        if len(v) < accounts.MIN_PASSWORD:
-            raise ValueError(f"Choose a password of at least {accounts.MIN_PASSWORD} characters.")
+    def _password(cls, v: str, info: ValidationInfo) -> str:
+        if problem := accounts.password_problem(v, info.data.get("email", "")):
+            raise ValueError(problem)
         return v
 
 
@@ -313,6 +318,11 @@ def signup(body: SignupIn, request: Request, response: Response) -> dict:
     finally:
         conn.close()
 
+    old = db.connect_unchecked()  # the replaced session may belong to another business
+    try:
+        accounts.logout(old, request.cookies.get(accounts.COOKIE))
+    finally:
+        old.close()
     agent = sync_tenant_agent(tid)  # the business exists either way; the test page shows the state
     set_session_cookie(response, request, cookie)
     return {

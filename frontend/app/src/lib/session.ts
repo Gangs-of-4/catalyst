@@ -34,9 +34,16 @@ export const logout = () => api<{ ok: boolean }>("/api/logout", { method: "POST"
 
 /**
  * Where to go after logging in. Only same-app paths are allowed, so a crafted `?next=` link can't
- * send the owner to another site.
+ * send the owner to another site. The browser's own URL parser decides, because it drops tabs and
+ * line breaks: "/<tab>/evil.example" looks like a path and isn't one.
  */
 export function safeNext(next: string | null, fallback = "/home"): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return fallback;
-  return next;
+  if (!next?.startsWith("/")) return fallback;
+  try {
+    const url = new URL(next, window.location.origin);
+    const path = url.pathname + url.search + url.hash;
+    return url.origin === window.location.origin && !path.startsWith("//") ? path : fallback;
+  } catch {
+    return fallback;
+  }
 }

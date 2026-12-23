@@ -155,6 +155,9 @@ export async function startCall(
 const ICE_WAIT_MS = 2000; // the offer goes out with the candidates gathered by then
 const OFFER_TIMEOUT_MS = 15_000;
 const DROP_WAIT_MS = 4000; // a "disconnected" connection often recovers; give it this long
+const LAST_WORDS_MS = 300; // after the service hangs up, let the goodbye's buffered audio finish
+const DROPPED = "The call dropped. Check your internet and call again.";
+const NOT_CONNECTED = "The call couldn't connect. Check your internet and try again.";
 const SPEAKING_LEVEL = 0.04; // the agent's audio above this counts as it speaking
 const QUIET_MS = 600; // …and this long below it hands the turn back to the caller
 const HEARD_LEVEL = 0.08; // the caller's microphone above this counts as speech
@@ -251,6 +254,7 @@ export async function startOwnCall(
   const stops: (() => void)[] = [];
   let started = false; // startOwnCall returned: from then on, endings go to the events
   let live = false;
+  let hungUp = false; // the service closed the call: whatever the connection does next isn't a drop
   let ended = false;
   let endedBy: string | undefined; // why it ended before it started, if not the page cancelling
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
@@ -306,6 +310,7 @@ export async function startOwnCall(
     }),
   );
   pc.addEventListener("connectionstatechange", () => {
+    if (hungUp) return; // the page is already ending
     const state = pc.connectionState;
     if (state === "connected") {
       clearTimeout(dropTimer);
@@ -315,23 +320,27 @@ export async function startOwnCall(
       }
     } else if (state === "failed") {
       // Not a hang-up: say so, before or after it went live (review on #95).
-      end(
-        live
-          ? "The call dropped. Check your internet and call again."
-          : "The call couldn't connect. Check your internet and try again.",
-      );
+      end(live ? DROPPED : NOT_CONNECTED);
     } else if (state === "closed") {
       end();
     } else if (state === "disconnected") {
       clearTimeout(dropTimer);
-      dropTimer = setTimeout(() => end(), DROP_WAIT_MS);
+      // A lost connection stops here first: "failed" comes later. A real hang-up closes the data
+      // channel (below), so what is left when the time runs out is a drop.
+      dropTimer = setTimeout(() => end(live ? DROPPED : NOT_CONNECTED), DROP_WAIT_MS);
     }
   });
   signal?.addEventListener("abort", stop, { once: true });
 
   try {
     pc.addTransceiver(mic.getAudioTracks()[0]!, { direction: "sendrecv" });
-    pc.createDataChannel("events");
+    // The service closes this channel when it hangs up, at once. The connection's own state can't
+    // tell a hang-up from a drop, and takes seconds to change.
+    pc.createDataChannel("events").addEventListener("close", () => {
+      hungUp = true;
+      clearTimeout(dropTimer);
+      dropTimer = setTimeout(() => end(live ? undefined : NOT_CONNECTED), LAST_WORDS_MS);
+    });
     await pc.setLocalDescription(await pc.createOffer());
     await iceGathered(pc);
     if (ended) throw gone();

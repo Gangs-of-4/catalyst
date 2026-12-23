@@ -469,6 +469,17 @@ describe("catalogue (distributor)", () => {
     expect(payload?.custom_greeting).toBe("Namaste, Sharma Clinic.");
   });
 
+  it("checks the new WhatsApp number before sending it", async () => {
+    mockApi(CLINIC); // no route for the save: a request would fail the test
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Change number" }));
+    const dialog = await screen.findByRole("dialog", { name: "Update owner WhatsApp number" });
+    fireEvent.change(within(dialog).getByLabelText(/New WhatsApp number/), { target: { value: "12345" } });
+    fireEvent.change(within(dialog).getByLabelText(/Your account password/), { target: { value: "secret123" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update number" }));
+    expect(await within(dialog).findByText("Enter your 10-digit Indian mobile number.")).toBeTruthy();
+  });
+
   it("updates primary owner WhatsApp number", async () => {
     let updateBody: Record<string, unknown> | null = null;
     mockApi(CLINIC, undefined, {

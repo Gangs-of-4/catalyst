@@ -123,5 +123,9 @@ describe("safeNext", () => {
     ["//evil.example", "/home"],
     ["/\\evil.example", "/home"],
     ["settings", "/home"],
+    ["/\t/evil.example", "/home"],
+    ["/\n/evil.example", "/home"],
+    ["/.//evil.example", "/home"],
+    ["/desk?day=2026-10-27#now", "/desk?day=2026-10-27#now"],
   ])("%j → %s", (next, want) => expect(safeNext(next)).toBe(want));
 });

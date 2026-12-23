@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HomePage } from "./home";
@@ -92,5 +93,40 @@ describe("<HomePage>", () => {
     fireEvent.change(nameInput, { target: { value: "Updated Name" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Updated Name")).toBeTruthy();
+  });
+
+  it("checks a new password before sending it, then says other devices are logged out", async () => {
+    let sent: unknown = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (_input, init) => {
+        if (init?.method === "PATCH") sent = JSON.parse(String(init.body));
+        return json(200, init?.method === "PATCH" ? { user: ME.user } : ME);
+      }),
+    );
+    render(<Toaster />);
+    renderHome();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const type = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const save = () => fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    type("Current password", "correct horse");
+    type("New password", "password123");
+    type("Confirm new password", "password123");
+    save();
+    expect(await screen.findByText(/too easy to guess/)).toBeTruthy();
+
+    type("New password", "correct horse");
+    type("Confirm new password", "correct horse");
+    save();
+    expect(await screen.findByText(/different from your current one/)).toBeTruthy();
+    expect(sent).toBeNull();
+
+    type("New password", "battery staple 9");
+    type("Confirm new password", "battery staple 9");
+    save();
+    expect(await screen.findByText("Password changed. Your other devices are logged out.")).toBeTruthy();
+    expect(sent).toEqual({ current_password: "correct horse", new_password: "battery staple 9" });
   });
 });

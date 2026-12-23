@@ -38,6 +38,7 @@ import {
 import { SignupSuccess } from "@/features/signup/success";
 import { TemplatePicker } from "@/features/signup/template-picker";
 import { WeekdayPicker } from "@/features/signup/weekday-picker";
+import { PASSWORD_HINT } from "@/lib/account";
 import { api, ApiError } from "@/lib/api";
 import { getMe, logout, type Me } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -376,7 +377,7 @@ export function SignupPage() {
                 onChange={(e) => setUser("email", e.target.value)}
               />
             </Field>
-            <Field label="Password" hint="At least 8 characters." error={errors["user.password"]}>
+            <Field label="Password" hint={PASSWORD_HINT} error={errors["user.password"]}>
               <PasswordInput
                 autoComplete="new-password"
                 value={form.user.password}

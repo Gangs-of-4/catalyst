@@ -11,12 +11,15 @@ class FakePeer extends EventTarget {
   localDescription: { type: string; sdp: string } | null = null;
   remote: RTCSessionDescriptionInit | null = null;
   closed = false;
+  channel = new EventTarget();
   constructor() {
     super();
     FakePeer.last = this;
   }
   addTransceiver() {}
-  createDataChannel() {}
+  createDataChannel() {
+    return this.channel;
+  }
   async createOffer() {
     return { type: "offer", sdp: "v=0 offer" };
   }
@@ -75,7 +78,10 @@ beforeEach(() => {
   fetchMock = vi.fn(async () => answer());
   vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("startOwnCall", () => {
   it("sends the token with the offer and applies the service's answer", async () => {
@@ -126,6 +132,62 @@ describe("startOwnCall", () => {
     expect(ev.onError).toHaveBeenCalledWith(expect.stringMatching(/dropped/));
     expect(ev.onEnded).not.toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("says the call dropped when a live connection stays disconnected", async () => {
+    // What a browser does when the internet goes: "disconnected", and "failed" only much later.
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    vi.useFakeTimers();
+    FakePeer.last.become("disconnected");
+    vi.advanceTimersByTime(3900);
+    expect(ev.onError).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(ev.onError).toHaveBeenCalledWith(expect.stringMatching(/dropped/));
+    expect(ev.onEnded).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("carries on when a disconnected connection comes back", async () => {
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    vi.useFakeTimers();
+    FakePeer.last.become("disconnected");
+    vi.advanceTimersByTime(2000);
+    FakePeer.last.become("connected");
+    vi.advanceTimersByTime(10_000);
+    expect(ev.onError).not.toHaveBeenCalled();
+    expect(ev.onEnded).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnected", "failed", "connected"])("still ends quietly if the state turns %s right after a hang-up", async (state) => {
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    vi.useFakeTimers();
+    FakePeer.last.channel.dispatchEvent(new Event("close"));
+    vi.advanceTimersByTime(100);
+    FakePeer.last.become(state);
+    vi.advanceTimersByTime(300);
+    expect(ev.onEnded).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10_000);
+    expect(ev.onEnded).toHaveBeenCalledTimes(1);
+    expect(ev.onError).not.toHaveBeenCalled();
+  });
+
+  it("ends quietly when the service hangs up, even if the connection then goes away", async () => {
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    vi.useFakeTimers();
+    FakePeer.last.channel.dispatchEvent(new Event("close"));
+    vi.advanceTimersByTime(400);
+    FakePeer.last.become("disconnected");
+    vi.advanceTimersByTime(10_000);
+    expect(ev.onEnded).toHaveBeenCalledTimes(1);
+    expect(ev.onError).not.toHaveBeenCalled();
   });
 
   it("shows the service's own sentence when it refuses the call, and releases the microphone", async () => {
