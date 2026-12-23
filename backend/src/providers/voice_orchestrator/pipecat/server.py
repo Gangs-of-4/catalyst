@@ -4,17 +4,21 @@
 
 It needs an always-on host (a call is one open connection), so it never runs on Vercel.
 
-**Local only for now.** Until call tokens exist (task V6, #85) nothing proves which business a browser
-may call, so `/offer` answers only when `VOICE_LOCAL=1`, and the service listens on this computer.
+A call needs the signed call token that `POST /api/try/{public_id}/start` gives the browser
+(contracts.md §6.3, issue #85): the business and the time limit come from the token, never from the
+browser, and each token starts one call. `VOICE_LOCAL=1` also lets the local test page name a
+business itself, but only on the local SQLite database.
 """
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from loguru import logger
 from pipecat.transports.base_transport import TransportParams
@@ -25,11 +29,11 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.workers.runner import WorkerRunner
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ....agents.prompt import NoPrompt
 from ....agents.voice_call import UnknownBusiness, VoiceCall
-from ....core import db
+from ....core import call_token, db
 from ....core.config import env
 from ....core.log import log
 from .pipeline import RATE_IN, RATE_OUT, RunningCall, build
@@ -44,15 +48,73 @@ logger.remove()
 logger.add(sys.stderr, level="ERROR", format="{time:HH:mm:ss} {level} {name}:{line}")
 
 app = FastAPI(title="Catalyst voice service", docs_url=None, redoc_url=None, openapi_url=None)
+# The web app calls /offer from its own origin. Only the origins listed here may; none by default.
+_origins = [o.strip().rstrip("/") for o in env("VOICE_ALLOWED_ORIGINS").split(",") if o.strip()]
+if _origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_origins,
+        allow_methods=["POST"],
+        allow_headers=["Content-Type"],
+    )
 _webrtc = SmallWebRTCRequestHandler()
 _calls: set[asyncio.Task] = set()
 _connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
+_used: dict[str, int] = {}  # call ids already started, until their token expires: one call each
 
 
 class Offer(BaseModel):
-    business: str = Field(min_length=1, max_length=64)  # public_id
+    token: str | None = Field(default=None, min_length=1, max_length=4096)
+    business: str | None = Field(default=None, min_length=1, max_length=64)  # VOICE_LOCAL only
     sdp: str = Field(min_length=1, max_length=100_000)
     type: Literal["offer"]
+
+    @model_validator(mode="after")
+    def _one_of(self):
+        if (self.token is None) == (self.business is None):
+            raise ValueError("send a call token")
+        return self
+
+
+class Who(BaseModel):
+    """Which business a call is for, and how long it may last."""
+
+    public_id: str
+    tenant_id: str | None = None  # from the token: the call must be for this business
+    call_id: str | None = None
+    max_seconds: int
+    started: bool = False  # a call task exists: from then on the token stays used, whatever happens
+
+
+def _who(body: Offer) -> Who:
+    """The caller's right to this call. Raises HTTPException."""
+    if body.token is None:  # the local test page names its business itself
+        if not _local():
+            raise HTTPException(403, "A call needs a call token.")
+        if db.dialect() != "sqlite":  # a test call must never book in the live clinic
+            raise HTTPException(503, "VOICE_LOCAL works only with the local SQLite database.")
+        return Who(
+            public_id=body.business, max_seconds=_number("VOICE_MAX_CALL_SECONDS", MAX_CALL_SECONDS)
+        )
+    if not call_token.configured():
+        raise HTTPException(503, "VOICE_TOKEN_SECRET is not set.")
+    try:
+        claims = call_token.verify(body.token)
+    except call_token.BadToken:
+        raise HTTPException(403, "This call has expired. Please start it again.") from None
+    now = int(time.time())
+    for used, exp in list(_used.items()):
+        if exp <= now:
+            del _used[used]
+    if claims["call_id"] in _used:
+        raise HTTPException(403, "This call has already started. Please start a new one.")
+    _used[claims["call_id"]] = claims["exp"]
+    return Who(
+        public_id=claims["public_id"],
+        tenant_id=claims["tid"],
+        call_id=claims["call_id"],
+        max_seconds=claims["max_s"],
+    )
 
 
 def _number(name: str, default: int) -> int:
@@ -79,32 +141,35 @@ async def page():
 @app.post("/offer")
 async def offer(body: Offer) -> dict:
     global _connecting
-    if not _local():
-        raise HTTPException(403, "Calls need a call token, which isn't built yet.")
-    if db.dialect() != "sqlite":  # a test call must never book in the live clinic
-        raise HTTPException(503, "VOICE_LOCAL works only with the local SQLite database.")
-    key = env("SARVAM_API_KEY")
-    if not key:
-        raise HTTPException(503, "SARVAM_API_KEY is not set.")
-    if len(_calls) + _connecting >= _number("VOICE_MAX_CALLS", MAX_CALLS):
-        raise HTTPException(503, "All lines are busy. Please try again in a minute.")
-    _connecting += 1  # before the first await, so offers arriving together can't share a line
+    who = _who(body)  # marks the token used: a second offer with it is refused from here on
     try:
-        return await _connect(body, key)
-    finally:
-        _connecting -= 1
+        key = env("SARVAM_API_KEY")
+        if not key:
+            raise HTTPException(503, "SARVAM_API_KEY is not set.")
+        if len(_calls) + _connecting >= _number("VOICE_MAX_CALLS", MAX_CALLS):
+            raise HTTPException(503, "All lines are busy. Please try again in a minute.")
+        _connecting += 1  # before the first await, so offers arriving together can't share a line
+        try:
+            return await _connect(body, who, key)
+        finally:
+            _connecting -= 1
+    except BaseException:
+        if who.call_id and not who.started:  # no call started: the token may try again
+            _used.pop(who.call_id, None)
+        raise
 
 
-async def _connect(body: Offer, key: str) -> dict:
-    # TODO(V6, #85): the business must come from the signed call token, not from the browser, and
-    # the call limit from the same token.
+async def _connect(body: Offer, who: Who, key: str) -> dict:
     try:
-        call = await asyncio.to_thread(VoiceCall, body.business)
+        call = await asyncio.to_thread(VoiceCall, who.public_id, who.call_id)
     except (UnknownBusiness, NoPrompt):
         raise HTTPException(404, "This business has no voice agent.") from None
+    if who.tenant_id is not None and call.tenant_id != who.tenant_id:
+        raise HTTPException(403, "This call has expired. Please start it again.")
 
     async def start(connection: SmallWebRTCConnection) -> None:
-        task = asyncio.create_task(_run(call, connection, key))
+        who.started = True  # before anything can fail: the call exists from here on
+        task = asyncio.create_task(_run(call, connection, key, who.max_seconds))
         _calls.add(task)
         task.add_done_callback(_calls.discard)
 
@@ -138,7 +203,9 @@ async def _save(running: RunningCall) -> None:
             )
 
 
-async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> None:
+async def _run(
+    call: VoiceCall, connection: SmallWebRTCConnection, key: str, max_seconds: int
+) -> None:
     transport = SmallWebRTCTransport(
         webrtc_connection=connection,
         params=TransportParams(
@@ -149,9 +216,7 @@ async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> 
         ),
     )
     running = build(call, transport.input(), transport.output(), key)
-    limit = asyncio.create_task(
-        running.end_after(_number("VOICE_MAX_CALL_SECONDS", MAX_CALL_SECONDS))
-    )
+    limit = asyncio.create_task(running.end_after(max_seconds))
 
     @transport.event_handler("on_client_connected")
     async def connected(_transport, _client):
@@ -183,4 +248,6 @@ async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> 
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=_number("VOICE_PORT", 7861), log_level="warning")
+    # 127.0.0.1 unless the host's setup says otherwise (V5, #84): a server sets VOICE_HOST=0.0.0.0.
+    host = env("VOICE_HOST") or "127.0.0.1"
+    uvicorn.run(app, host=host, port=_number("VOICE_PORT", 7861), log_level="warning")

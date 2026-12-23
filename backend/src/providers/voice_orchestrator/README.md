@@ -11,7 +11,7 @@
 | `spoken_guard.py` | The safety guard, between the model and the voice |
 | `late_results.py` | Finishes a tool the caller talked over, and tells the model its real result |
 | `usage.py` | Cost, delays and errors of a call |
-| `server.py`, `local.html` | The service, and a local page to try it |
+| `server.py`, `local.html` | The service, and a local page to try it. `/offer` takes the signed call token from `/start` (contracts.md §6.3); the local page's business-by-name works only with `VOICE_LOCAL=1` on SQLite |
 
 It asks `agents/voice_call.py` for everything that isn't sound: prompt, tools, guard.
 
