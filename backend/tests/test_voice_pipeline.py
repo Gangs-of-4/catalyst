@@ -250,7 +250,7 @@ def test_no_calls_unless_local_is_switched_on(client):
         "calls": 0,
         "sarvam": "ok",
         "credit": "unknown",
-        "apology": "missing",  # the recordings aren't committed yet
+        "apology": "ok",  # all four recordings are in the repo
     }
     assert client.post("/offer", json=OFFER).status_code == 403
     assert client.get("/").status_code == 404

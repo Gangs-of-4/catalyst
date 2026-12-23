@@ -25,6 +25,8 @@ Thumbs.db
 
 # Call data — never commit recordings or transcripts
 *.wav
+# Except our own recorded apologies: a synthetic voice, no caller in them (#86)
+!backend/src/providers/voice_orchestrator/pipecat/apology_*.wav
 *.mp3
 recordings/
 transcripts/
