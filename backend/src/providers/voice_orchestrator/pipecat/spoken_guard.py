@@ -16,7 +16,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from ....agents.voice_call import EMPTY_REPLY, SAY_AGAIN, VoiceCall
-from ....safety.guard import FALSE_CLAIM, MEDICAL, NOT_DONE, Verdict
+from ....safety.guard import ERROR, FALSE_CLAIM, MEDICAL, NOT_DONE, Verdict
 
 
 class SpokenGuard(FrameProcessor):
@@ -81,7 +81,7 @@ class SpokenGuard(FrameProcessor):
     async def _after_block(self, v: Verdict, tool_called: bool):
         if v.blocked == MEDICAL:
             await asyncio.to_thread(self._call.report_advice)
-        elif v.blocked == FALSE_CLAIM and not tool_called:
+        elif v.blocked in (FALSE_CLAIM, ERROR) and not tool_called:
             # With a tool running, its result makes the model speak again anyway.
             if not self._corrected:
                 self._corrected = True

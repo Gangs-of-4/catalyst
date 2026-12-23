@@ -82,6 +82,7 @@ class VoiceCall:
                 caller_phone=self.caller_phone,
             )
             result = tools.run(ctx, name, args, self.allowed)
+        # TODO(V4, #83): run ctx.defer here. Until then an urgent case is in the inbox, but no alert goes out.
         self.guard.tool_result(name, result)
         log.info("voice: call %s tool %s", self.call_id, name)
         return result
@@ -117,8 +118,14 @@ class VoiceCall:
 
     @staticmethod
     def correction(claim: str) -> str:
-        """What the model is told after a false confirmation. It has no digits, so it can't be
-        mistaken for part of a caller's number."""
+        """What the model is told after a false confirmation, or after a sentence the guard couldn't
+        check (`claim` is then not a kind of claim). It has no digits, so it can't be mistaken for
+        part of a caller's number."""
+        if claim not in TOOL_FOR:
+            return (
+                "[System check, not the caller. Your last reply could not be checked, so the caller"
+                " did not hear it. Say it again in simpler words.]"
+            )
         return (
             f"[System check, not the caller. You said something was done ({claim}), but no tool has "
             f"done it in this call. The caller did not hear it. If you have every detail and the caller "

@@ -92,6 +92,17 @@ def test_each_caller_turn_gets_a_fresh_correction(call, conn):
     assert inbox(conn) == []
 
 
+def test_a_sentence_that_could_not_be_checked_is_said_again(call, conn, monkeypatch):
+    def broken(_sentence):
+        raise ValueError
+
+    monkeypatch.setattr(call.guard, "_check", broken)
+    out = through(call, *reply("जी, बताइए।"))
+    assert spoken(out) == HOLDING["female"]
+    (note,) = [f for f in out if isinstance(f, LLMMessagesAppendFrame)]
+    assert "could not be checked" in note.messages[0]["content"]
+
+
 def test_no_correction_while_a_tool_is_already_running(call, conn):
     out = through(call, *reply(CLAIM, tool=True))
     assert spoken(out) == HOLDING["female"]
@@ -170,6 +181,29 @@ def test_local_calls_never_touch_a_live_database(client, monkeypatch):
     monkeypatch.setattr(server.db, "dialect", lambda: "postgres")
     r = client.post("/offer", json=OFFER)
     assert r.status_code == 503 and "SQLite" in r.json()["detail"]
+
+
+def test_offers_arriving_together_cannot_pass_the_call_limit(conn, monkeypatch):
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    monkeypatch.setenv("SARVAM_API_KEY", "not-a-key")
+    monkeypatch.setenv("VOICE_MAX_CALLS", "2")
+
+    async def go():
+        hold = asyncio.Event()
+
+        async def slow_handshake(_request, _start):
+            await hold.wait()
+            return {"sdp": "v=0", "type": "answer"}
+
+        monkeypatch.setattr(server._webrtc, "handle_web_request", slow_handshake)
+        offers = [asyncio.create_task(server.offer(server.Offer(**OFFER))) for _ in range(6)]
+        await asyncio.sleep(0.5)
+        hold.set()
+        return await asyncio.gather(*offers, return_exceptions=True)
+
+    got = asyncio.run(go())
+    assert sorted(getattr(r, "status_code", 200) for r in got) == [200, 200, 503, 503, 503, 503]
+    assert server._connecting == 0, "a failed or finished offer gives its line back"
 
 
 def test_refusals_come_before_any_connection(client, conn, monkeypatch):

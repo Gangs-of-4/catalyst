@@ -9,6 +9,8 @@ import httpx
 from dotenv import dotenv_values
 
 env = dotenv_values(Path(__file__).resolve().parents[2] / ".env")
+if not env.get("VAPI_PRIVATE_KEY"):
+    sys.exit("VAPI_PRIVATE_KEY is not set in .env.")
 rate = float(sys.argv[1]) if len(sys.argv) > 1 else 90.0  # VERIFY the day's exchange rate
 r = httpx.get(
     "https://api.vapi.ai/call?limit=100",
@@ -22,6 +24,8 @@ for c in r.json():
     if not (c.get("startedAt") and c.get("endedAt") and c.get("cost")):
         continue
     m = (ts(c["endedAt"]) - ts(c["startedAt"])).total_seconds() / 60
+    if m <= 0:
+        continue
     p = (c.get("artifact") or {}).get("performanceMetrics") or {}
     lat = [t["turnLatency"] / 1000 for t in p.get("turnLatencies") or [] if t.get("turnLatency")]
     turns += lat

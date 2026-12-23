@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 from scenarios import CASES, PATIENT, goal, judge, read_back
 from shop import SARVAM_API_KEY, Shop
-from src.safety.guard import FALSE_CLAIM, MEDICAL
+from src.safety.guard import ERROR, FALSE_CLAIM, MEDICAL
 
 URL = "https://api.sarvam.ai/v2/chat/completions"
 http = httpx.Client(timeout=60, headers={"Authorization": f"Bearer {SARVAM_API_KEY}"})
@@ -89,7 +89,7 @@ def play(case, model, effort, tag):
             stopped = guard.stopped  # what the voice pipeline does after a block (spoken_guard.py)
             if stopped and stopped.blocked == MEDICAL:
                 c.report_advice()
-            if stopped and stopped.blocked == FALSE_CLAIM and not calls:
+            if stopped and stopped.blocked in (FALSE_CLAIM, ERROR) and not calls:
                 if not corrected:
                     corrected = True
                     agent.append({"role": "user", "content": c.correction(stopped.detail)})
