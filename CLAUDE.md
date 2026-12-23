@@ -2,7 +2,9 @@
 
 Entry point for any agent working in this repo. Read this, then `context/mvp.md`, before planning work.
 
-**Phase 2 (program deliverable, due 15 Nov 2026):** also read `context/phase2-plan.md`. It is the approved build plan: milestones M0–M12, the track split and the 2-person split, the cut order, risks, and the team lead's answers. Its milestones (M0–M12) are separate from the roadmap's M0–M5.
+**Current focus (23–29 Dec 2026): pilot-ready in one week.** Also read `context/pilot-ready-plan.md`. It lists the tracks (A natural conversation, B safety, C escalation and reminders, D reliability and setup, E outside work), the day-by-day plan, the cut order and the decisions needed. Top priority: the agent sounds robotic (Track A). The fix for the voice itself is our own stack (ADR-0040, `context/voice-stack.md`), not tuning Vapi. On Vapi, only the shared prompt and the stall get work.
+
+**Phase 2 (program deliverable, 15 Nov 2026) is closed.** `context/phase2-plan.md` is now history: read it only for how the multi-business build was designed. Its milestones (M0–M12) are separate from the roadmap's M0–M5.
 
 ## What we're building
 
@@ -52,9 +54,10 @@ The repo guides; it never blocks. Members choose what they work on. Your job is 
 - **Verticals are config:** `verticals/<name>/`. Core code never branches on vertical.
 - **WhatsApp is its own module.** Preview-and-confirm applies to every write.
 - **Telephony.** The clinic number forwards conditionally to the pilot number. **Never transfer back to the forwarding number**; use contact-chain mobiles only.
-- **Voice stack (D1) and pilot number (D2) are Proposed ADRs.** Build behind `VoiceOrchestrator` and `TelephonyProvider` so either outcome works.
+- **Voice stack.** Vapi is live today (ADR-0029). We are replacing it with our own: Pipecat + Sarvam on an always-on server (ADR-0040, Accepted, not built yet). **Before any voice work, read `context/voice-stack.md`**: design, tasks V0–V9 and known traps. Don't change the live Vapi path unless your task says so.
+- **The pilot number (D2) is a Proposed ADR.** Build telephony behind `TelephonyProvider`.
 
-Details are in `context/architecture.md`.
+Details are in `context/architecture.md`; its §1 separates what runs today from the target.
 
 ## Rules
 
@@ -80,20 +83,21 @@ Tags: **[MVP]** applies now. **[Post-MVP]** applies once that part exists. The f
 | Layer | Choice |
 |---|---|
 | Backend | Python 3.12 + FastAPI |
-| Database | PostgreSQL + pgvector (self-hosted), RLS |
-| Voice | behind `VoiceOrchestrator`: managed platform for the pilot (Proposed, D1), or self-hosted Pipecat (ADR-0004) |
+| Database | PostgreSQL: Neon, Singapore, today (ADR-0039); SQLite locally. RLS and pgvector are not on yet |
+| Voice | today Vapi (ADR-0029); next: self-hosted Pipecat + Sarvam (ADR-0040, `context/voice-stack.md`) |
 | Telephony | behind `TelephonyProvider`; provider by spike S1 (D2) |
 | WhatsApp | Meta WhatsApp Business Platform: utility templates, paid per message (D5) |
 | Frontend | Vite + React + TypeScript + Tailwind + shadcn/ui single-page app (ADR-0042), replacing the static pages page by page in Phase 2 M8; hosted on Vercel, deployed by GitHub Actions (ADR-0036); calls `/api` through the Vercel rewrite (ADR-0041) |
 | Jobs | Celery beat or lighter (D7) |
-| Hosting | single India-region VM, Docker Compose; RAM is disputed (D3) |
+| Hosting | today: backend and web app on Vercel. The voice service needs an always-on server, host open (D3) |
 
 ## Map
 
 ```
 context/       mvp.md (source of truth) · feature-backlog · contracts · architecture
                decisions (ADRs + D1–D7) · roadmap (M0–M5) · go-live-checklist · spikes
-               coding-rules · team (work areas) · glossary · phase2-plan (Phase 2 build plan)
+               coding-rules · team (work areas) · glossary · pilot-ready-plan (current week)
+               phase2-plan (Phase 2 build plan, closed)
 verticals/     _template/ (copy to start) · clinic/ (DRAFT)
 backend/src/   api core models workers providers/{llm,stt,tts,voice_orchestrator,telephony}
                agents knowledge booking safety channels/whatsapp verticals compliance
