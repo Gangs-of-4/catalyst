@@ -156,6 +156,10 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
             + _B
             + r"(book|booked|बुक|confirm|confirmed|कन्फर्म|पक्का|पक्की|pakka|pakki)\s*(है|हैं|hai|hain)",
             r"(you are|you're|is|are) (all )?(booked|confirmed|scheduled)",
+            r"(you are|you're) already (booked|confirmed|scheduled)",
+            r"already (booked|confirmed|scheduled) for you",
+            r"your " + _GAP + r"(is|are) already (booked|confirmed|scheduled)",
+            r"(booked|confirmed|confirm)\s+(है|hai)\s+(आपका|आपकी|aapka|aapki)\s+" + _APPT,
         ),
     ),
 ]
@@ -186,10 +190,18 @@ _AFTERWARDS = re.compile(r"\s*(है|hai)?\s*(तो|उसके बाद|क
 # A question about the claim itself: "kya booking ho gayi hai?", "booking ho gayi hai na?".
 _ASKS = re.compile(r"\s*(तो |to |अच्छा |achha )?(क्या|kya|is|are|has|have|did|was)" + _E, re.I)
 _TAG = re.compile(r"\s*(है|हैं|hai|hain|ना|न|na|क्या|kya|जी|ji|\s)*\?+\s*", re.I)
-# The slot went to somebody else: "that slot is already booked".
+# The slot went to somebody else: "किसी और ने book कर लिया है", "all the slots are booked".
 _TAKEN = re.compile(
-    _B + r"(पहले से|पहले ही|pehle se|pehle hi|already|किसी और|kisi aur|someone else|सारे|सभी|saare|"
-    r"all (the )?slots|fully booked)" + _E,
+    _B + r"(किसी और|kisi aur|someone else|सारे|सभी|saare|all (the )?slots|fully booked)" + _E, re.I
+)
+# "Already booked" says that only of a slot or a time, and only when it isn't the caller's own.
+_ALREADY = re.compile(_B + r"(पहले से|पहले ही|pehle se|pehle hi|already)" + _E, re.I)
+_A_TIME = re.compile(_B + r"(slot|slots|स्लॉट|time|टाइम|समय|बजे|baje|am|pm)" + _E, re.I)
+_FOR_YOU = re.compile(
+    _B
+    + r"(आपके|aapke|for you|your|you are|you're|"
+    + r"(आपको|aapko)\s+([^\s,]+\s+){0,6}?(दे|de)\s*(दिया|दी|diya|di))"
+    + _E,
     re.I,
 )
 _YOURS = re.compile(_B + r"(आपका|आपकी|aapka|aapki|your)\s+([^\s,]+\s+){0,4}?" + _APPT + _E, re.I)
@@ -221,8 +233,11 @@ def _claims_in(part: str) -> tuple[set[str], bool]:
             if kind in ("booked", "booked_seen"):
                 if _ABOUT_DETAILS.search(part) and not _IS_APPT.search(part):
                     continue  # "मैंने number confirm कर लिया है"
-                if _TAKEN.search(part) and not _I_DID.search(part):
-                    if not _YOURS.search(part):
+                already = _ALREADY.search(part)
+                if (already or _TAKEN.search(part)) and not _I_DID.search(part):
+                    if not _YOURS.search(part) and (
+                        not already or (_A_TIME.search(part) and not _FOR_YOU.search(part))
+                    ):
                         continue
                     kind = "booked_seen"  # "your appointment is already booked"
             if kind == "cancelled" and _IS_ORDER.search(part):
@@ -307,7 +322,8 @@ class Guard:
         except Exception as e:  # the type only: a message can carry the caller's words
             return Verdict(HOLDING[self.voice], ERROR, type(e).__name__)
 
-    def _proved(self, kind: str) -> bool:
+    def proved(self, kind: str) -> bool:
+        """Whether a tool in this call really did this kind of thing."""
         if kind == "booked_seen":
             return bool(self.proven & {"booked", "booked_seen"})
         return kind in self.proven
@@ -323,7 +339,7 @@ class Guard:
                 safe = SAFE_REPLY_SELLING if self.selling else SAFE_REPLY
                 return Verdict(safe[self.voice], MEDICAL, hits[0])
         for kind in claims(sentence):
-            if not self._proved(kind):
+            if not self.proved(kind):
                 kind = "booked" if kind == "booked_seen" else kind
                 return Verdict(HOLDING[self.voice], FALSE_CLAIM, kind)
         return Verdict(sentence)
