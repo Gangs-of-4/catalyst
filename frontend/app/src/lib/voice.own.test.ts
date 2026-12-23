@@ -2,7 +2,7 @@
 // jsdom has no WebRTC, so the peer connection, the microphone and the audio element are fakes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CallCancelled, type CallEvents, MicBlockedError, startOwnCall } from "./voice";
+import { CallCancelled, type CallEvents, MicBlockedError, safeVoiceUrl, startOwnCall } from "./voice";
 
 class FakePeer extends EventTarget {
   static last: FakePeer;
@@ -169,6 +169,74 @@ describe("startOwnCall", () => {
     );
     expect(FakePeer.last.closed).toBe(true);
     expect(ev.onEnded).not.toHaveBeenCalled();
+  });
+
+  it("says the call dropped when a live connection stays disconnected", async () => {
+    vi.useFakeTimers();
+    try {
+      const ev = events();
+      await startOwnCall("https://voice.example.test", "t", ev);
+      FakePeer.last.become("connected");
+      FakePeer.last.become("disconnected");
+      vi.advanceTimersByTime(3000);
+      expect(ev.onError).not.toHaveBeenCalled(); // it may still recover
+      vi.advanceTimersByTime(1500);
+      expect(ev.onError).toHaveBeenCalledWith(expect.stringMatching(/dropped/));
+      expect(ev.onEnded).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a connection that recovers from disconnected carries on", async () => {
+    vi.useFakeTimers();
+    try {
+      const ev = events();
+      await startOwnCall("https://voice.example.test", "t", ev);
+      FakePeer.last.become("connected");
+      FakePeer.last.become("disconnected");
+      vi.advanceTimersByTime(2000);
+      FakePeer.last.become("connected");
+      vi.advanceTimersByTime(5000);
+      expect(ev.onError).not.toHaveBeenCalled();
+      expect(ev.onEnded).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("only calls a voice service over https, or http on this computer", async () => {
+    expect(safeVoiceUrl("https://voice.example.test/")).toBe("https://voice.example.test");
+    expect(safeVoiceUrl("http://localhost:7861")).toBe("http://localhost:7861");
+    expect(safeVoiceUrl("http://127.0.0.1:7861/")).toBe("http://127.0.0.1:7861");
+    expect(safeVoiceUrl("http://voice.example.test")).toBeNull();
+    expect(safeVoiceUrl("javascript:alert(1)")).toBeNull();
+    expect(safeVoiceUrl("not a url")).toBeNull();
+    await expect(startOwnCall("http://voice.example.test", "t", events())).rejects.toThrow("isn't set up");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("resumes a suspended audio context, as Safari starts it", async () => {
+    const resume = vi.fn(async () => {});
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        state = "suspended";
+        resume = resume;
+        createAnalyser() {
+          return { fftSize: 0, getByteTimeDomainData() {} };
+        }
+        createMediaStreamSource() {
+          return { connect() {} };
+        }
+        close() {
+          return Promise.resolve();
+        }
+      },
+    );
+    const call = await startOwnCall("https://voice.example.test", "t", events());
+    expect(resume).toHaveBeenCalled();
+    call.stop();
   });
 
   it("never starts when already cancelled", async () => {

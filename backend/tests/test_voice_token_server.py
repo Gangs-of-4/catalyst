@@ -3,7 +3,6 @@ contracts.md §6.3), never from the browser, and starts one call per token. Skip
 requirements-voice.txt isn't installed; CI runs it in the "Voice service" job. No Sarvam call."""
 
 import asyncio
-import importlib
 import time
 
 import pytest
@@ -176,26 +175,31 @@ def test_a_token_naming_another_business_is_refused(conn, monkeypatch):
     assert not server._used, "a refused call gives its token back"
 
 
-def test_only_listed_origins_may_call(conn, monkeypatch):
-    monkeypatch.setenv("VOICE_ALLOWED_ORIGINS", "https://app.example.test")
-    try:
-        app = importlib.reload(server).app
-        ok = TestClient(app).options(
-            "/offer",
-            headers={
-                "Origin": "https://app.example.test",
-                "Access-Control-Request-Method": "POST",
-            },
+def test_only_listed_origins_may_call(monkeypatch):
+    """A fresh app with the same CORS setup: no module reload, so other tests aren't affected."""
+    from fastapi import FastAPI
+
+    monkeypatch.setenv("VOICE_ALLOWED_ORIGINS", " https://app.example.test/ , ")
+    assert server.allowed_origins() == ["https://app.example.test"]
+    app = FastAPI()
+    app.post("/offer")(lambda: {})
+    server.add_cors(app, server.allowed_origins())
+
+    def preflight(origin):
+        return TestClient(app).options(
+            "/offer", headers={"Origin": origin, "Access-Control-Request-Method": "POST"}
         )
-        assert ok.headers.get("access-control-allow-origin") == "https://app.example.test"
-        other = TestClient(app).options(
-            "/offer",
-            headers={
-                "Origin": "https://evil.example.test",
-                "Access-Control-Request-Method": "POST",
-            },
-        )
-        assert "access-control-allow-origin" not in other.headers
-    finally:
-        monkeypatch.delenv("VOICE_ALLOWED_ORIGINS")
-        importlib.reload(server)
+
+    assert preflight("https://app.example.test").headers.get("access-control-allow-origin") == (
+        "https://app.example.test"
+    )
+    assert "access-control-allow-origin" not in preflight("https://evil.example.test").headers
+    monkeypatch.delenv("VOICE_ALLOWED_ORIGINS")
+    assert server.allowed_origins() == []
+
+
+def test_a_token_can_never_outlast_the_services_own_cap(svc, monkeypatch):
+    monkeypatch.setenv("VOICE_MAX_CALL_SECONDS", "120")
+    token, _ = call_token.issue(demo_tid(), "demo-clinic", 9999)
+    assert svc.post("/offer", json=offer(token)).status_code == 200
+    assert svc.seen[0].max_seconds == 120
