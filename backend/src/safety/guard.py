@@ -322,7 +322,8 @@ class Guard:
         except Exception as e:  # the type only: a message can carry the caller's words
             return Verdict(HOLDING[self.voice], ERROR, type(e).__name__)
 
-    def _proved(self, kind: str) -> bool:
+    def proved(self, kind: str) -> bool:
+        """Whether a tool in this call really did this kind of thing."""
         if kind == "booked_seen":
             return bool(self.proven & {"booked", "booked_seen"})
         return kind in self.proven
@@ -338,7 +339,7 @@ class Guard:
                 safe = SAFE_REPLY_SELLING if self.selling else SAFE_REPLY
                 return Verdict(safe[self.voice], MEDICAL, hits[0])
         for kind in claims(sentence):
-            if not self._proved(kind):
+            if not self.proved(kind):
                 kind = "booked" if kind == "booked_seen" else kind
                 return Verdict(HOLDING[self.voice], FALSE_CLAIM, kind)
         return Verdict(sentence)

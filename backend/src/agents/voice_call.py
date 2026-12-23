@@ -1,0 +1,134 @@
+"""One call on our own voice stack, seen from the brain's side: which business, what the agent knows,
+running its tools, and the safety guard. No vendor code (ADR-0032): the voice layer in
+`providers/voice_orchestrator/` hears and speaks, and asks this class for everything else.
+
+Every method that touches the database opens its own short connection and blocks, so the voice layer
+calls them in a worker thread."""
+
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from ..core import db, tenancy
+from ..core import settings as cs
+from ..core.log import log
+from ..safety.guard import TOOL_FOR, Guard
+from ..verticals import loader
+from . import calls, prompt, tools
+from .tool_schemas import TOOLS
+
+END_CALL = {
+    "name": "end_call",
+    "description": "End the phone call. Use only after the caller is done and you said goodbye.",
+    "parameters": {"type": "object", "properties": {}, "required": []},
+}
+
+
+# Sarvam sometimes returns a reply with neither words nor a tool (seen once in 14 test calls).
+EMPTY_REPLY = (
+    "[System check, not the caller. Your last reply was empty and the caller heard nothing."
+    " Answer the caller now, or call the tool you meant to call.]"
+)
+SAY_AGAIN = "माफ़ कीजिए, ज़रा एक बार फिर से बोलिए।"
+
+
+class UnknownBusiness(LookupError):
+    """No business has that public id."""
+
+
+class VoiceCall:
+    def __init__(self, public_id: str, call_id: str | None = None, caller_phone: str | None = None):
+        """Raises `UnknownBusiness`, or `prompt.NoPrompt` when its template has no voice agent."""
+        self.call_id = call_id or f"own-{uuid.uuid4()}"
+        self.caller_phone = caller_phone
+        conn = db.connect()
+        try:
+            t = tenancy.by_public_id(conn, public_id)
+            if t is None:
+                raise UnknownBusiness(public_id)
+            self.tenant_id, self.template = t["id"], t["template"]
+            conn = conn.for_tenant(self.tenant_id)
+            s = cs.load(conn)
+            self.system, self.greeting = prompt.build(conn, s, self.template)
+            catalogue, selling = calls.catalogue_terms(conn)
+        finally:
+            conn.close()
+        self.voice = s.get("voice") if s.get("voice") in ("female", "male") else "female"
+        self.allowed = loader.tool_names(self.template)
+        self.schemas = [f for f in TOOLS if f["name"] in self.allowed] + [END_CALL]
+        self.guard = Guard(
+            voice=self.voice,
+            approved=[s.get("emergency_instruction", "")],
+            catalogue=catalogue,
+            selling=selling,
+        )
+        self._advice_reported = False
+
+    @contextmanager
+    def _conn(self) -> Iterator[db.Conn]:
+        conn = db.connect().for_tenant(self.tenant_id)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def run_tool(self, tool_call_id: str, name: str, args: dict) -> str:
+        """Run one tool for the model and tell the guard what really happened."""
+        with self._conn() as conn:
+            ctx = tools.Ctx(
+                conn=conn,
+                settings=cs.load(conn),
+                call_id=self.call_id,
+                caller_phone=self.caller_phone,
+            )
+            result = tools.run(ctx, name, args, self.allowed)
+        # TODO(V4, #83): run ctx.defer here. Until then an urgent case is in the inbox, but no alert goes out.
+        self.guard.tool_result(name, result)
+        log.info("voice: call %s tool %s", self.call_id, name)
+        return result
+
+    # What to do after the guard stopped a sentence (contracts.md §2).
+
+    def report_advice(self) -> None:
+        """The model tried to give medical advice: tell a human, once per call."""
+        if self._advice_reported or "escalate" not in self.allowed:
+            return
+        self._advice_reported = True
+        self.run_tool(
+            f"{self.call_id}:advice",
+            "escalate",
+            {
+                "category": "grey_zone",
+                "summary": "The caller asked for medical advice. The agent did not give any. Please call back.",
+            },
+        )
+
+    def request_callback(self, claim: str) -> bool:
+        """The model twice said something was done that wasn't: a person must finish it."""
+        result = self.run_tool(
+            f"{self.call_id}:not-done:{claim}",
+            "create_callback",
+            {
+                "reason": "failover",
+                "urgent": True,
+                "note": f"The agent could not complete this on the call: {claim}. Please call back.",
+            },
+        )
+        return result.startswith("Callback logged")
+
+    @staticmethod
+    def correction(claim: str) -> str:
+        """What the model is told after a false confirmation, or after a sentence the guard couldn't
+        check (`claim` is then not a kind of claim). It has no digits, so it can't be mistaken for
+        part of a caller's number."""
+        if claim not in TOOL_FOR:
+            return (
+                "[System check, not the caller. Your last reply could not be checked, so the caller"
+                " did not hear it. Say it again in simpler words.]"
+            )
+        return (
+            f"[System check, not the caller. You said something was done ({claim}), but no tool has "
+            f"done it in this call. The caller did not hear it. If you have every detail and the caller "
+            f"agreed, call {TOOL_FOR[claim]} now. If a detail is missing, ask for it. Never say it is "
+            "done before the tool says so.]"
+        )
