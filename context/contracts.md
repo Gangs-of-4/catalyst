@@ -482,6 +482,10 @@ Auth column: **public**, **user** (session, scoped to the user's business; `401 
 
 `feedback.csv` columns, newest first, matching the team's feedback Google Sheet: `Date,Partner and person,What they said,Type,Decision,Shipped on,Evidence,Partner's reaction`. "Partner and person" is `<business name> — <person name> (<role>)`. "Decision" for `wont_do` includes the reason.
 
+### 6.2a Scheduled tick (ADR-0044)
+
+`POST /api/internal/tick`, from our Cloudflare Worker's Cron Trigger every 5 minutes, never from a browser: no session and no CSRF header. Header `X-Tick-Secret` must equal the backend's `TICK_SECRET` (32+ characters, compared in constant time): `401 UNAUTHENTICATED` otherwise, `503 TICK_NOT_CONFIGURED` when the backend has no secret. Runs every job in `backend/src/workers/tick.py` and returns `{ok: true, late_by_s, jobs: {<name>: "ok" | "failed"}}`. `late_by_s` is how far past twice the interval (`TICK_EVERY_S`, default 300) the tick came; a late tick is logged as missed.
+
 ### 6.3 Call token for our own voice stack (ADR-0040, issue #85)
 
 For a business on `voice_stack: own`, `POST /api/try/{public_id}/start` returns `url` (`VOICE_SERVICE_URL`) and `token`. The browser sends the token to the voice service with its WebRTC offer. **The voice service takes the business from the token, never from the browser.**

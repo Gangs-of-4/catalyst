@@ -8,6 +8,9 @@
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
+  // The backend's clock (ADR-0044): `scheduled` in the Worker calls POST /api/internal/tick.
+  // Every 5 minutes; the Workers Free plan allows 5 Cron Triggers per account (VERIFY).
+  "triggers": { "crons": ["*/5 * * * *"] },
   "preview_urls": false,
   "assets": {
     "directory": "app/dist",

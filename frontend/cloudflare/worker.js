@@ -5,6 +5,11 @@
 // backend (BACKEND_URL, an https origin) and returns the response unchanged, Set-Cookie included, so the
 // browser sees one origin and the HttpOnly session cookie stays first-party (ADR-0041). No other logic
 // and no storage. Webhooks (Vapi, Twilio) call the backend directly, not through here.
+//
+// It also holds the backend's clock (ADR-0044): a Cron Trigger (wrangler.jsonc) runs `scheduled`
+// every few minutes, which calls POST /api/internal/tick with the shared TICK_SECRET (a Worker
+// secret). The backend on Vercel runs nothing between requests, so this is what runs its reminders,
+// repeating alerts and summaries.
 
 const json = (status, detail, code) =>
   new Response(JSON.stringify({ detail, code }), { status, headers: { "Content-Type": "application/json" } });
@@ -32,6 +37,24 @@ export function toBackend(request, origin) {
   });
 }
 
+const MIN_SECRET_LENGTH = 32;
+
+/** One tick: ask the backend to run its scheduled jobs. Returns what happened, for the log. */
+export async function tick(env, fetchImpl = fetch) {
+  const origin = backendOrigin(env.BACKEND_URL);
+  const secret = (env.TICK_SECRET || "").trim();
+  if (!origin || secret.length < MIN_SECRET_LENGTH) return { ok: false, why: "not configured" };
+  try {
+    const res = await fetchImpl(origin + "/api/internal/tick", {
+      method: "POST",
+      headers: { "X-Tick-Secret": secret },
+    });
+    return { ok: res.ok, why: res.ok ? "" : `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, why: err && err.name ? err.name : "unreachable" };
+  }
+}
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
@@ -43,5 +66,15 @@ export default {
     } catch {
       return json(502, "We couldn't reach the server. Try again in a minute.", "BACKEND_UNREACHABLE");
     }
+  },
+
+  // The Cron Trigger. A failed tick is logged (Workers logs) and the backend reports a missed one
+  // at the next tick that gets through, so nothing is retried here.
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(
+      tick(env).then((r) => {
+        if (!r.ok) console.error(`tick failed: ${r.why}`);
+      }),
+    );
   },
 };

@@ -6,4 +6,6 @@
 
 **Contracts used.** `contracts.md` §5 (alert and summary formats)
 
-**Must not.** Place outbound calls or send SMS (Post-MVP, DLT-gated). Scheduler choice is open (D7) — keep jobs as plain functions.
+**How jobs run (ADR-0044, Proposed).** A Cloudflare Worker Cron Trigger calls `POST /api/internal/tick` every 5 minutes with `TICK_SECRET` (`api/internal.py`), which runs every job registered in `tick.py`'s `JOBS`. A job is a plain function of an unchecked connection that works across businesses, is safe to run twice, and logs IDs only. A failing job never stops the others, and a late tick is logged as missed.
+
+**Must not.** Place outbound calls or send SMS (Post-MVP, DLT-gated). Hold state in memory between ticks: each tick may run on a fresh serverless instance.

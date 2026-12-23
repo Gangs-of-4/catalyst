@@ -56,6 +56,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0039 | Render + Neon for the Phase 2 backend; residency exception; app-level tenant scoping | **Proposed** — *would supersede ADR-0003 for Phase 2; departs from ADR-0010, ADR-0016, ADR-0023* | Free tier with limits |
 | ADR-0040 | Target voice stack: self-hosted Pipecat + Sarvam in India | Accepted — **supersedes ADR-0008, ADR-0021**; *replaces ADR-0029 at the switch* | Deferred paid |
 | ADR-0041 | Vercel rewrites `/api` to the backend for first-party session cookies | Accepted — *amends ADR-0036 decision 4* | Free tier with limits |
+| ADR-0044 | Scheduled jobs: a Cloudflare Worker Cron Trigger calls the backend's tick (D7) | **Proposed** — *answers D7; Celery beat not used* | Free tier with limits |
 | ADR-0043 | Move the frontend from Vercel Hobby to Cloudflare Workers (static assets) | **Proposed** — *would supersede ADR-0036; would carry ADR-0041's `/api` forwarding over as a Worker script* | Free tier with limits |
 
 ---
@@ -643,6 +644,22 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 
 ---
 
+### ADR-0044: Scheduled jobs — a Cloudflare Worker Cron Trigger calls the backend's tick (D7)
+
+- **Date:** 2026-12-23
+- **Status:** **Proposed** — built behind a secret in the PR that adds `backend/src/workers/tick.py` (pilot-ready plan D-6). Needs the team's yes before the first real job (reminders, C9) relies on it.
+- **Cost implication:** Free tier with limits. Workers Free allows 5 Cron Triggers per account and 100,000 requests a day (VERIFY); a 5-minute tick is 288 a day.
+- **Answers:** D7 (scheduler). Celery beat, the old default, needs an always-on worker and Redis, which we don't run.
+
+**Context:** The backend is on Vercel (D-5), where nothing runs between requests, and Vercel Hobby's own cron runs at most once a day. Reminders (C9), repeating urgent alerts (C6) and the weekly summary (C10) need something to run every few minutes. The frontend already has a Cloudflare Worker (ADR-0043), on the team's account.
+
+**Decision (proposed):**
+1. The Worker gets a Cron Trigger, every 5 minutes (`frontend/wrangler.jsonc`). Its `scheduled` handler calls `POST /api/internal/tick` on the backend with a shared secret (`TICK_SECRET`: a Worker secret set by the deploy workflow, and a backend env var).
+2. The backend checks the secret (constant time) and runs the jobs registered in `backend/src/workers/tick.py`. Each job is a plain function of an unchecked connection, safe to run twice, and a failing job never stops the others.
+3. The backend notes each tick (`ops_state`), and logs a tick that comes more than twice the interval late as missed, so a stopped cron shows up.
+
+**Consequences:** Two free services must both be up for jobs to run; a missed tick only delays jobs, which catch up at the next one. Jobs must finish within the backend's function limit (60 s on Vercel). If the voice service's always-on host (V5, #84) lands, running the scheduler there instead is an alternative worth comparing then.
+
 ## Open decisions
 
 Not yet decided. Do not resolve these in code; keep the relevant part behind an interface or config until the team decides. Add owner and date to the row when decided.
@@ -655,7 +672,7 @@ Not yet decided. Do not resolve these in code; keep the relevant part behind an 
 | D4 | Pricing vs cost | Pricing hypothesis: ₹3,000 for up to 500 minutes. Our earlier estimate put effective AI call cost at roughly ₹6–9/min; if that holds, a fully used Starter plan costs more to serve than it earns. Measure real per-minute cost during the pilot, before Gate 1. |
 | D5 | WhatsApp Business setup | Reminders, alerts and summaries need the WhatsApp Business Platform, approved utility templates and per-message charges (VERIFY current pricing — the change listed for Oct 2026 in `open-source.md` needs re-checking). Repeating urgent alerts and reminders outside a 24-hour window are paid template messages. Business verification can take time — start early. |
 | D6 | Work-area owners | Areas A–D in `context/team.md`. Owners TBD. |
-| D7 | Scheduler for reminders, summaries and health alerts | Celery beat (already in the stack) or something lighter. |
+| D7 | Scheduler for reminders, summaries and health alerts | → ADR-0044 (Proposed): a Cloudflare Worker Cron Trigger calls the backend's `POST /api/internal/tick` every 5 minutes. |
 
 ---
 
