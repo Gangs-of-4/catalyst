@@ -88,6 +88,44 @@ describe("<AdminPage>", () => {
     expect(init?.headers).toMatchObject({ "X-Requested-With": "catalyst" });
   });
 
+  it("warns the team when our voice service is down or Sarvam's credit is low", async () => {
+    mockApi({
+      "/api/admin/voice-status": () =>
+        json(200, { configured: true, reachable: true, sarvam: "failing", credit: "low", calls: 0 }),
+    });
+    renderPage();
+    await screen.findByRole("heading", { name: "Team admin" });
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.map((a) => a.textContent)).toEqual([
+      expect.stringMatching(/Sarvam stopped working/),
+      expect.stringMatching(/Sarvam credit is low/),
+    ]);
+  });
+
+  it("says when the voice service isn't answering", async () => {
+    mockApi({
+      "/api/admin/voice-status": () =>
+        json(200, { configured: true, reachable: false, sarvam: "unknown", credit: "unknown", calls: 0 }),
+    });
+    renderPage();
+    expect(await screen.findByText(/voice service isn't answering/)).toBeTruthy();
+  });
+
+  it("shows no banner when all is well, when it isn't set up, or when the check fails", async () => {
+    for (const handler of [
+      () => json(200, { configured: true, reachable: true, sarvam: "ok", credit: "ok", calls: 1 }),
+      () => json(200, { configured: false }),
+      () => json(500, { detail: "Something went wrong.", code: "INTERNAL" }),
+    ]) {
+      const fetchMock = mockApi({ "/api/admin/voice-status": handler });
+      const { unmount } = renderPage();
+      await screen.findByRole("heading", { name: "Team admin" });
+      await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u === "/api/admin/voice-status")).toBe(true));
+      expect(screen.queryByRole("alert")).toBeNull();
+      unmount();
+    }
+  });
+
   it("shows the lockout message as the backend words it", async () => {
     mockApi({
       "/api/admin/businesses": () => json(401, { detail: "Please log in as admin to continue.", code: "UNAUTHENTICATED" }),

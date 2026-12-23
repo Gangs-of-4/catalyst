@@ -55,6 +55,26 @@ export const decideFeedback = (id: number, body: DecisionIn) =>
   api<FeedbackRow>(`/api/admin/feedback/${id}`, { method: "PUT", body });
 
 /** CSV downloads are plain GET links: the browser sends the admin cookie. */
+/** Our own voice service as the backend sees it (issue #86). */
+export type VoiceStatus =
+  | { configured: false }
+  | { configured: true; reachable: boolean; sarvam: "ok" | "failing" | "unknown"; credit: "ok" | "low" | "unknown"; calls: number };
+
+export const getVoiceStatus = (signal?: AbortSignal) => api<VoiceStatus>("/api/admin/voice-status", { signal });
+
+/** What the team must know about our voice service, one sentence each; empty when all is well. */
+export function voiceProblems(s: VoiceStatus | null): string[] {
+  if (!s || !s.configured) return [];
+  if (!s.reachable)
+    return ["Our voice service isn't answering. Calls for businesses on our own stack go to Vapi until it's back."];
+  const out: string[] = [];
+  if (s.sarvam === "failing")
+    out.push("Sarvam stopped working in a recent call. New calls go to Vapi for now. Check the Sarvam key and credit.");
+  if (s.credit === "low")
+    out.push("Sarvam credit is low by our own count. Top it up, then update SARVAM_PREPAID_RUPEES and SARVAM_PREPAID_SINCE.");
+  return out;
+}
+
 export const usageCsvUrl = (id: string) => `/api/admin/businesses/${encodeURIComponent(id)}/usage.csv`;
 export const FEEDBACK_CSV_URL = "/api/admin/feedback.csv";
 

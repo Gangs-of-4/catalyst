@@ -17,12 +17,12 @@ from datetime import timedelta
 from ..core import config, db
 from ..core.config import env, set_env
 from ..core.log import log
+from .checks import MIN_PASSWORD, clean_name, password_problem, readable
 
 COOKIE = "catalyst_session"
 SESSION_DAYS = 30
 MAX_FAILED = 5
 LOCK_MINUTES = 15
-MIN_PASSWORD = 8
 _N, _R, _P = 2**14, 8, 1
 
 
@@ -40,6 +40,10 @@ class Locked(Exception):
 
 class WrongPassword(Exception):
     pass
+
+
+class BadPassword(ValueError):
+    """The new password isn't allowed. The message is a sentence for the page."""
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,12 @@ def _sign(token: str) -> str:
     return hmac.new(session_secret(), token.encode(), hashlib.sha256).hexdigest()
 
 
+def _same(given: str, expected: str) -> bool:
+    """Compare secrets in constant time. As bytes, because `compare_digest` raises on text with
+    accents, and a garbled cookie must mean "wrong", not a crash."""
+    return hmac.compare_digest(given.encode(), expected.encode())
+
+
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -138,9 +148,7 @@ def email_taken(conn: db.Conn, email: str) -> bool:
 
 def update_name(conn: db.Conn, user_id: str, new_name: str) -> None:
     """Update a user's display name. `conn` is scoped to the owner's business."""
-    name = new_name.strip()
-    if len(name) < 2 or len(name) > 80:
-        raise ValueError("Name must be between 2 and 80 characters.")
+    name = clean_name(new_name)
     with conn:
         conn.execute(
             "UPDATE users SET name = ? WHERE tenant_id = ? AND id = ?",
@@ -148,28 +156,50 @@ def update_name(conn: db.Conn, user_id: str, new_name: str) -> None:
         )
 
 
-def verify_user_password(conn: db.Conn, user_id: str, password: str) -> bool:
-    """True if `password` matches the stored hash for `user_id`."""
+def confirm_password(conn: db.Conn, user_id: str, password: str) -> None:
+    """Check a logged-in owner's password again before a sensitive change. Raises WrongPassword or
+    Locked. Wrong tries count towards the same 5-try lock as login, so an open browser can't be used
+    to guess the password. `conn` is scoped to the owner's business."""
     row = conn.execute(
-        "SELECT password_hash FROM users WHERE tenant_id = ? AND id = ?",
+        "SELECT password_hash, locked_until FROM users WHERE tenant_id = ? AND id = ?",
         (conn.tid, user_id),
     ).fetchone()
-    if not row:
-        return False
-    return verify_password(password, row["password_hash"])
+    ok = verify_password(password, row["password_hash"] if row else _DUMMY_HASH)
+    if row and _is_locked(row):
+        raise Locked
+    if not row or not ok:
+        if row:
+            _record_failure(conn, user_id, conn.tid)
+        raise WrongPassword
+    with conn:
+        conn.execute(
+            "UPDATE users SET failed_logins = 0, locked_until = NULL WHERE tenant_id = ? AND id = ?",
+            (conn.tid, user_id),
+        )
 
 
-def change_password(conn: db.Conn, user_id: str, current_password: str, new_password: str) -> None:
-    """Change a user's password after verifying current_password."""
-    if not verify_user_password(conn, user_id, current_password):
-        raise WrongPassword("Current password is wrong.")
-    if len(new_password) < MIN_PASSWORD:
-        raise ValueError(f"Choose a password of at least {MIN_PASSWORD} characters.")
+def change_password(
+    conn: db.Conn, user_id: str, current_password: str, new_password: str, cookie: str | None
+) -> None:
+    """Change the password and log out every other device: only the session in `cookie` stays.
+    Raises BadPassword, WrongPassword or Locked."""
+    row = conn.execute(
+        "SELECT email FROM users WHERE tenant_id = ? AND id = ?", (conn.tid, user_id)
+    ).fetchone()
+    if problem := password_problem(new_password, row["email"] if row else ""):
+        raise BadPassword(problem)
+    confirm_password(conn, user_id, current_password)
+    if new_password == current_password:
+        raise BadPassword("Choose a password that's different from your current one.")
     new_hash = hash_password(new_password)
     with conn:
         conn.execute(
             "UPDATE users SET password_hash = ? WHERE tenant_id = ? AND id = ?",
             (new_hash, conn.tid, user_id),
+        )
+        conn.execute(
+            "DELETE FROM sessions WHERE user_id = ? AND tenant_id = ? AND token_hash <> ?",
+            (user_id, conn.tid, _hash_token(_token_from_cookie(cookie) or "")),
         )
 
 
@@ -187,9 +217,15 @@ def start_session(conn: db.Conn, user_id: str, tenant_id: str) -> str:
 
 def _token_from_cookie(value: str | None) -> str | None:
     token, _, sig = (value or "").partition(".")
-    if token and sig and hmac.compare_digest(sig, _sign(token)):
+    if token and sig and _same(sig, _sign(token)):
         return token
     return None
+
+
+def _is_locked(row: db.Row) -> bool:
+    return bool(
+        row["locked_until"] and row["locked_until"] > config.now().isoformat(timespec="seconds")
+    )
 
 
 def login(conn: db.Conn, email: str, password: str) -> tuple[str, str, str]:
@@ -198,17 +234,19 @@ def login(conn: db.Conn, email: str, password: str) -> tuple[str, str, str]:
     Raises BadLogin or Locked. Five wrong passwords lock that account for 15 minutes.
     """
     now = config.now().isoformat(timespec="seconds")
-    row = conn.execute(
-        "SELECT id, tenant_id, password_hash, locked_until FROM users WHERE email = ?",
-        (normalize_email(email),),
-    ).fetchone()
+    row = None
+    if readable(email):  # the database refuses text that isn't, and no account can have it
+        row = conn.execute(
+            "SELECT id, tenant_id, password_hash, locked_until FROM users WHERE email = ?",
+            (normalize_email(email),),
+        ).fetchone()
     # Always pay for scrypt, even when locked or unknown, so timing doesn't tell them apart.
     ok = verify_password(password, row["password_hash"] if row else _DUMMY_HASH)
-    if row and row["locked_until"] and row["locked_until"] > now:
+    if row and _is_locked(row):
         raise Locked
     if not row or not ok:
         if row:
-            _record_failure(conn, row["id"])
+            _record_failure(conn, row["id"], row["tenant_id"])
         raise BadLogin
     with conn:
         conn.execute(
@@ -222,18 +260,19 @@ def login(conn: db.Conn, email: str, password: str) -> tuple[str, str, str]:
     return start_session(conn, row["id"], row["tenant_id"]), row["id"], row["tenant_id"]
 
 
-def _record_failure(conn: db.Conn, user_id: str) -> None:
+def _record_failure(conn: db.Conn, user_id: str, tenant_id: str) -> None:
     """Count one wrong password, atomically, so parallel attempts can't overwrite each other's
     count. The attempt that reaches MAX_FAILED locks the account and raises Locked."""
     with conn:
         failed = conn.execute(
-            "UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ? RETURNING failed_logins",
-            (user_id,),
+            "UPDATE users SET failed_logins = failed_logins + 1 WHERE id = ? AND tenant_id = ?"
+            " RETURNING failed_logins",
+            (user_id, tenant_id),
         ).fetchone()[0]
         if failed >= MAX_FAILED:
             conn.execute(
-                "UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ?",
-                (_later(minutes=LOCK_MINUTES), user_id),
+                "UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ? AND tenant_id = ?",
+                (_later(minutes=LOCK_MINUTES), user_id, tenant_id),
             )
     if failed >= MAX_FAILED:
         raise Locked
@@ -401,7 +440,7 @@ def admin_login(conn: db.Conn, password: str, client: str = "unknown") -> str:
             or len(_admin_all_failures) >= ADMIN_GLOBAL_LIMIT
         ):
             raise Locked
-        if not expected or not hmac.compare_digest(password.encode(), expected.encode()):
+        if not expected or not _same(password, expected):
             stamp = now.isoformat(timespec="seconds")
             if client not in _admin_failures and len(_admin_failures) >= ADMIN_MAX_CLIENTS:
                 del _admin_failures[next(iter(_admin_failures))]  # the oldest address
