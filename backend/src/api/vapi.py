@@ -111,19 +111,9 @@ def _process(message: dict, background: BackgroundTasks, conn: db.Conn) -> dict:
         allowed = loader.tool_names(prompt.template_name(conn))
         results = []
         for tc in tool_call_list(message):
-            cached = conn.execute(
-                "SELECT result FROM tool_calls WHERE tenant_id = ? AND id = ?", (conn.tid, tc.id)
-            ).fetchone()
-            if cached:
-                result = cached["result"]
-            else:
-                result = tools.run(ctx, tc.function.name, _args(tc.function.arguments), allowed)
-                with conn:
-                    conn.execute(
-                        "INSERT INTO tool_calls (tenant_id, id, result, created_at)"
-                        " VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                        (conn.tid, tc.id, result, db.stamp()),
-                    )
+            result = tools.run_once(
+                ctx, tc.id, tc.function.name, _args(tc.function.arguments), allowed
+            )
             log.info("vapi: call %s tool %s", call_id, tc.function.name)
             results.append({"name": tc.function.name, "toolCallId": tc.id, "result": result})
         for job in ctx.defer:

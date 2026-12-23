@@ -202,6 +202,15 @@ The demo build serves the same tools through **one** Vapi endpoint instead of `/
 - **Booking `source`** stays `phone` for agent bookings, as in §3.
 - **Tools per template:** each vertical lists its tools in `vertical.yaml` (`tools:`). The backend only registers and serves those; a tool not in the list returns the error text "Tool not available".
 
+### 1.10a Our own voice stack (added 2026-12-22, ADR-0040, not live)
+
+The voice service imports our code and calls the same tools directly, with no HTTP in between (`agents/voice_call.py`).
+
+- **Tools:** `tools.run_once(ctx, tool_call_id, name, args, allowed)`, also used by the Vapi webhook. A repeated `tool_call_id` gets the first result.
+- **Alerts:** jobs in `ctx.defer` run right after the tool, outside the call, even if saving the tool's result failed.
+- **Call record:** `calls.finish(conn, call_id, Report)` saves the transcript, outcome and after-call safety scan for both stacks. Our call ids start with `own-`. It waits up to 10 seconds for a tool that was still running at hang-up. A call that never connected isn't saved. There is no summary or recording.
+- **`ended_reason`:** `customer-ended-call`, `assistant-ended-call`, `exceeded-max-duration` or `voice-service-error`.
+
 ### 1.11 Wholesale tools (added 2026-11-10, v0.2)
 
 Same transport, auth, idempotency (`toolCallId`) and plain-text result rule as §1.10. Arguments below are what the voice LLM sends; results are plain text for the LLM, shown here as the facts they must contain.
@@ -232,7 +241,15 @@ Rules the wholesale prompt and tools enforce together:
 With a managed platform, its LLM calls go to our endpoint so the guard runs on every reply (ADR-0032).
 
 - `POST /v1/llm/chat/completions` uses an OpenAI-compatible request/response, streaming optional. VERIFY the chosen platform's exact custom-LLM format.
-- The flow is: our LLM provider → `safety.guard.check(reply)` → on block, replace the reply with a safe line and call `escalate` with `grey_zone` → return the reply.
+- The flow is: our LLM provider → the call's `safety.guard.Guard` → on block, speak the replacement line and act on the reason → return the reply.
+- **One `Guard` per call (changed 2026-12-22, #81).** It needs the reply *and* what the tools did, so every tool result goes to `guard.tool_result(name, result)`. Text goes in with `feed()` and comes out one checked sentence at a time; `finish()` ends a reply.
+- **Two reasons to block** (`guard.stopped.blocked`):
+  - `medical`: diagnosis, medicine, dose, reassurance or a home remedy. The safe line is spoken. The caller of the guard runs `escalate` with `grey_zone`, once per call.
+  - `false_claim`: the agent said something was booked, moved, cancelled, ordered or passed to staff, but no matching tool succeeded in this call. A holding line is spoken and the model is told to call the tool. If it happens again in the same turn, run `create_callback` and speak `guard.NOT_DONE`. This is not a `grey_zone` escalation.
+  - `error`: the check itself failed. `check()` never raises: the holding line is spoken, and the caller of the guard treats it like `false_claim`.
+- **Each statement in a sentence is judged alone** (2026-12-23). A question or a "nahi" in one part doesn't excuse a claim in another, and every claim needs its own proof.
+- **Only mentioning medicine is allowed**: "doctor will tell you about it", "bring your old medicines". Naming one, a dose or taking it is still blocked.
+- The proof is the first words of a tool result (`BOOKED`, `MOVED`, `CANCELLED`, `ORDER SAVED`, `Callback logged`, `ESCALATED`). **Changing those words in `agents/tools.py` breaks the guard**; a test covers it.
 - With Pipecat, the same guard function runs in-process. There is one guard implementation, not two.
 
 ---

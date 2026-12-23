@@ -1,3 +1,2 @@
-# The voice prototype only. Never add these to backend/requirements.txt: Vercel installs that one.
--r ../../backend/requirements.txt
-pipecat-ai[sarvam,silero,webrtc,runner]==1.19.0
+# The voice service's own dependencies are all the fake callers need.
+-r ../../backend/requirements-voice.txt

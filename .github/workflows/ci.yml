@@ -112,6 +112,32 @@ jobs:
       - name: Pytest on Postgres
         run: python -m pytest -v
 
+  # Our own voice stack (ADR-0040) has its own dependencies, which the backend on Vercel never gets.
+  # No Sarvam key and no network calls: these tests check the pipeline, the guard and the service.
+  voice:
+    name: Voice service
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-voice.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-voice.txt
+
+      - name: Pytest (voice)
+        run: python -m pytest -v tests/test_voice_pipeline.py tests/test_voice_call.py tests/test_listening.py
+
+      - name: The tests really ran
+        run: python -c "import pipecat"
+
   # The React app (ADR-0042). Same Node major as the deploy; `node build.mjs` is the exact build Vercel runs.
   frontend:
     name: Frontend
