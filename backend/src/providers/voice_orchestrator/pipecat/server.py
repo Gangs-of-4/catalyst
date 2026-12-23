@@ -85,6 +85,7 @@ class Who(BaseModel):
     tenant_id: str | None = None  # from the token: the call must be for this business
     call_id: str | None = None
     max_seconds: int
+    started: bool = False  # a call task exists: from then on the token stays used, whatever happens
 
 
 def _who(body: Offer) -> Who:
@@ -157,7 +158,7 @@ async def offer(body: Offer) -> dict:
         finally:
             _connecting -= 1
     except BaseException:
-        if who.call_id:  # no call started: the same token may try again while it's valid
+        if who.call_id and not who.started:  # no call started: the token may try again
             _used.pop(who.call_id, None)
         raise
 
@@ -171,6 +172,7 @@ async def _connect(body: Offer, who: Who, key: str) -> dict:
         raise HTTPException(403, "This call has expired. Please start it again.")
 
     async def start(connection: SmallWebRTCConnection) -> None:
+        who.started = True  # before anything can fail: the call exists from here on
         task = asyncio.create_task(_run(call, connection, key, who.max_seconds))
         _calls.add(task)
         task.add_done_callback(_calls.discard)

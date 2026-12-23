@@ -81,6 +81,42 @@ def test_a_call_that_didnt_start_gives_its_token_back(svc, monkeypatch):
     assert svc.post("/offer", json=offer(token)).status_code == 200
 
 
+def test_a_call_that_started_keeps_its_token_used_even_if_the_answer_fails(conn, monkeypatch):
+    """Review on #96: an error after the call task exists must not free the token for a second call."""
+    monkeypatch.setenv("VOICE_TOKEN_SECRET", SECRET)
+    monkeypatch.setenv("SARVAM_API_KEY", "not-a-key")
+    monkeypatch.delenv("VOICE_MAX_CALLS", raising=False)
+    server._used.clear()
+    runs = []
+
+    async def fake_run(call, connection, key, max_seconds):
+        runs.append(call.call_id)
+
+    async def start_then_fail(_request, start):
+        await start(object())
+        raise RuntimeError("the answer couldn't be made")
+
+    monkeypatch.setattr(server, "_run", fake_run)
+    monkeypatch.setattr(server._webrtc, "handle_web_request", start_then_fail)
+    token, call_id = call_token.issue(demo_tid(), "demo-clinic", 95)
+
+    async def go():
+        first = await asyncio.gather(
+            server.offer(server.Offer(**offer(token))), return_exceptions=True
+        )
+        second = await asyncio.gather(
+            server.offer(server.Offer(**offer(token))), return_exceptions=True
+        )
+        await asyncio.sleep(0)  # let the started task run
+        return first[0], second[0]
+
+    first, second = asyncio.run(go())
+    assert isinstance(first, RuntimeError)
+    assert isinstance(second, server.HTTPException) and second.status_code == 403
+    assert runs == [call_id], "one token, one call"
+    assert call_id in server._used
+
+
 @pytest.mark.parametrize("token", ["", "abc", "abc.def"])
 def test_a_bad_token_is_refused(svc, token):
     r = svc.post("/offer", json=offer(token))
