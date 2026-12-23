@@ -232,13 +232,36 @@ describe("<TryPage>", () => {
     expect(startOwnMock).not.toHaveBeenCalled();
   });
 
-  it("asks for a reload when the stack changed between loading the page and /start", async () => {
+  it("starts our own stack when the service came back after a Vapi fallback page loaded", async () => {
+    startOwnMock.mockResolvedValue({ stop: vi.fn() });
     mockApi({
-      "GET /api/try/abc123": () => json(200, INFO),
+      "GET /api/try/abc123": () => json(200, { ...INFO, voice: { ...INFO.voice, fallback: true } }),
       "GET /api/try/abc123/board": () => json(200, bookings()),
       "GET /healthz": () => json(200, { ok: true }),
       "POST /api/try/abc123/start": () =>
         json(200, { stack: "own", max_call_seconds: 120, url: "https://voice.example.test", token: "tok.sig" }),
+    });
+    renderAt("/b/abc123/try");
+    await screen.findByText("Ramesh G.");
+    fireEvent.click(screen.getByRole("button", { name: "Talk to your front desk" }));
+    await waitFor(() =>
+      expect(startOwnMock).toHaveBeenCalledWith(
+        "https://voice.example.test",
+        "tok.sig",
+        expect.any(Object),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(startCallMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Reload the page/)).toBeNull();
+  });
+
+  it("asks for a reload only when /start says Vapi but gives no assistant", async () => {
+    mockApi({
+      "GET /api/try/abc123": () => json(200, { ...INFO, voice: { stack: "own" } }),
+      "GET /api/try/abc123/board": () => json(200, bookings()),
+      "GET /healthz": () => json(200, { ok: true }),
+      "POST /api/try/abc123/start": () => json(200, { stack: "vapi", max_call_seconds: 120 }),
     });
     renderAt("/b/abc123/try");
     await screen.findByText("Ramesh G.");

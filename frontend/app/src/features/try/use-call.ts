@@ -168,8 +168,10 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
         return;
       }
       if (cancelled()) return;
-    } else if ((started.stack === "own") !== own) {
-      // The page and /start must agree on the stack: a switch in between would start the wrong call.
+    } else if (started.stack !== "own" && !vapiTarget) {
+      // /start's answer wins either way. The page loaded during an outage (Vapi) and the service is
+      // back: /start carries our own stack's URL and token, so that call starts (review on #98).
+      // Only a Vapi answer with no assistant to call can't be followed.
       setState("idle");
       setProblem({ kind: "voice", message: "This business's voice agent just changed. Reload the page and try again." });
       return;
