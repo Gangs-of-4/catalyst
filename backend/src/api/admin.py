@@ -10,13 +10,14 @@ import csv
 import io
 import re
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import accounts, analytics
 from ..core import db, tenancy
-from . import sync
+from . import sync, try_page
 from .deps import cookie_secure, require_csrf_header
 from .errors import ApiError
 from .feedback import TYPES
@@ -144,7 +145,42 @@ def business_detail(tenant_id: str) -> dict:
         conn.close()
     if found is None:
         raise ApiError(404, "NOT_FOUND", "No such business.")
-    return found
+    return found | {"voice_stack": _voice_stack(tenant_id)}
+
+
+def _voice_stack(tenant_id: str) -> str:
+    conn = db.connect_unchecked()
+    try:
+        return tenancy.voice_stack(conn.for_tenant(tenant_id))
+    finally:
+        conn.close()
+
+
+class VoiceStackIn(BaseModel):
+    voice_stack: Literal["vapi", "own"]
+
+
+@router.put("/businesses/{tenant_id}/voice-stack", dependencies=[Depends(require_admin)])
+def set_voice_stack(tenant_id: str, body: VoiceStackIn) -> dict:
+    """Move one business between Vapi and our own voice stack (ADR-0040, issue #85). Team only:
+    voice-stack.md V8 moves the demo first, then one partner, then all. `vapi` moves it back, and
+    always works. `own` is refused while the voice service isn't set up, because the business's call
+    button would just disappear."""
+    conn = db.connect_unchecked()
+    try:
+        if tenancy.get(conn, tenant_id) is None:
+            raise ApiError(404, "NOT_FOUND", "No such business.")
+        if body.voice_stack == "own" and not try_page.own_stack_ready():
+            raise ApiError(
+                503,
+                "VOICE_NOT_CONFIGURED",
+                "Set VOICE_SERVICE_URL and VOICE_TOKEN_SECRET before moving a business to our"
+                " own stack.",
+            )
+        tenancy.set_voice_stack(conn.for_tenant(tenant_id), body.voice_stack)
+    finally:
+        conn.close()
+    return {"voice_stack": body.voice_stack}
 
 
 @router.get("/businesses/{tenant_id}/usage.csv", dependencies=[Depends(require_admin)])
