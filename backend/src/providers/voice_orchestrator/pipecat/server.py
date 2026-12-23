@@ -32,7 +32,7 @@ from ....agents.voice_call import UnknownBusiness, VoiceCall
 from ....core import db
 from ....core.config import env
 from ....core.log import log
-from .pipeline import RATE_IN, RATE_OUT, build
+from .pipeline import RATE_IN, RATE_OUT, RunningCall, build
 
 MAX_CALL_SECONDS = 180
 MAX_CALLS = (
@@ -114,6 +114,30 @@ async def _connect(body: Offer, key: str) -> dict:
     return {"sdp": answer["sdp"], "type": answer["type"]}
 
 
+async def _save(running: RunningCall) -> None:
+    """The call record, for the desk. A call that never connected has none. Tried twice; after that
+    the record is lost and only the log says so (V7, #86, alerts the team)."""
+    if not running.call.started:
+        return
+    for attempt in (1, 2):
+        if attempt == 2:
+            await asyncio.sleep(1)
+        try:
+            await asyncio.to_thread(
+                running.call.finish,
+                running.context.messages,
+                running.ended_reason or "voice-service-error",
+            )
+            return
+        except Exception as e:
+            log.error(
+                "voice: call %s not saved, try %d: %s",
+                running.call.call_id,
+                attempt,
+                type(e).__name__,
+            )
+
+
 async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> None:
     transport = SmallWebRTCTransport(
         webrtc_connection=connection,
@@ -131,10 +155,12 @@ async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> 
 
     @transport.event_handler("on_client_connected")
     async def connected(_transport, _client):
+        await asyncio.to_thread(call.start)
         await running.greet()
 
     @transport.event_handler("on_client_disconnected")
     async def disconnected(_transport, _client):
+        running.ended("customer-ended-call")
         await running.worker.cancel()
 
     runner = WorkerRunner(handle_sigint=False)
@@ -145,6 +171,7 @@ async def _run(call: VoiceCall, connection: SmallWebRTCConnection, key: str) -> 
         log.error("voice: call %s stopped: %s", call.call_id, type(e).__name__)
     finally:
         limit.cancel()
+        await _save(running)
         log.info(
             "voice: call %s ended after %.1f min, Rs %.2f, %d errors, %d blocked",
             call.call_id,

@@ -1,8 +1,15 @@
 """One call on our own voice stack, without any sound: tools, tenant scope and the guard's follow-up."""
 
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
+from src.agents import tools, voice_call
 from src.agents.voice_call import UnknownBusiness, VoiceCall
+from src.channels.whatsapp import alerts
 from src.core import tenancy
 from src.orders import catalog
 from src.safety.guard import TOOL_FOR
@@ -85,6 +92,119 @@ def test_advice_is_reported_once(call, conn):
 def test_an_unfinished_request_reaches_a_person(call, conn):
     assert call.request_callback("booked") is True
     assert inbox(conn) == [("callback", "failover", 1, "own-1")]
+
+
+def saved(conn):
+    q = "SELECT * FROM calls WHERE tenant_id = ? AND id = 'own-1'"
+    return conn.execute(q, (conn.tid,)).fetchone()
+
+
+def said(role, text):
+    return {"role": role, "content": text}
+
+
+def test_a_finished_call_is_on_the_record_like_a_vapi_call(call, conn):
+    call.start()
+    call.run_tool("t1", "book", {**CALLER, "date": "2026-10-28", "time": "17:00"})
+    messages = [
+        said("assistant", "नमस्ते।"),
+        said("user", "कल का appointment चाहिए"),
+        {"role": "assistant", "tool_calls": [{"id": "t1"}], "content": None},
+        {"role": "tool", "tool_call_id": "t1", "content": "BOOKED, booking number 1"},
+        said("user", VoiceCall.correction("booked")),
+        said("user", voice_call.EMPTY_REPLY),
+        said("assistant", "आपका appointment book हो गया है।"),
+    ]
+    assert call.finish(messages, "customer-ended-call") == "booked"
+    row = saved(conn)
+    assert row["transcript"] == (
+        "AI: नमस्ते।\nUser: कल का appointment चाहिए\nAI: आपका appointment book हो गया है।"
+    )
+    assert row["ended_reason"] == "customer-ended-call" and row["ended_at"]
+    assert (row["booked"], row["safety_review"]) == (1, 0)
+    call.finish(messages, "customer-ended-call")  # a second save is counted once
+    q = "SELECT COUNT(*) FROM events WHERE tenant_id = ? AND type = 'call_ended'"
+    assert conn.execute(q, (conn.tid,)).fetchone()[0] == 1
+
+
+def test_the_after_call_scan_still_runs(call, conn):
+    call.finish([said("assistant", "आप Crocin ले लीजिए।"), said("user", "ठीक है")], "x")
+    assert saved(conn)["safety_review"] == 1
+
+
+def test_a_caller_who_said_nothing_hung_up(call, conn):
+    assert call.finish([said("assistant", "नमस्ते।")], "customer-ended-call") == "hung_up"
+
+
+def test_a_repeated_tool_call_changes_nothing(call, conn):
+    args = {**CALLER, "date": "2026-10-28", "time": "17:00"}
+    first = call.run_tool("t1", "book", args)
+    assert call.run_tool("t1", "book", args) == first
+    q = "SELECT COUNT(*) FROM bookings WHERE tenant_id = ?"
+    assert conn.execute(q, (conn.tid,)).fetchone()[0] == 1
+
+
+@pytest.fixture
+def alerts_sent(monkeypatch):
+    """Waits for every alert job, then returns the inbox item each one was about."""
+    pool, sent = ThreadPoolExecutor(2), []
+    monkeypatch.setattr(voice_call, "_alerts", pool)
+    monkeypatch.setattr(alerts, "alert_for_inbox", lambda c, item: sent.append(c.tid))
+
+    def drained():
+        pool.shutdown(wait=True)
+        return sent
+
+    return drained
+
+
+RED_FLAG = {"category": "red_flag", "summary": "bleeding", **CALLER}
+
+
+def test_an_emergency_alerts_the_owner_once(call, conn, alerts_sent):
+    call.run_tool("t1", "escalate", RED_FLAG)
+    call.run_tool("t1", "escalate", RED_FLAG)
+    assert alerts_sent() == [conn.tid]
+
+
+def test_the_alert_goes_out_even_if_saving_the_result_fails(call, conn, alerts_sent, monkeypatch):
+    real = tools.run_once
+
+    def saved_then_locked(*args):
+        real(*args)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(tools, "run_once", saved_then_locked)
+    with pytest.raises(sqlite3.OperationalError):
+        call.run_tool("t1", "escalate", RED_FLAG)
+    assert alerts_sent() == [conn.tid]
+
+
+def test_a_failed_alert_is_logged_by_type_only(call, conn, alerts_sent, monkeypatch, caplog):
+    def broken(c, item):
+        raise RuntimeError("could not reach 9000000001")
+
+    monkeypatch.setattr(alerts, "alert_for_inbox", broken)
+    monkeypatch.setattr(voice_call.log, "propagate", True)
+    assert call.run_tool("t1", "escalate", RED_FLAG).startswith("ESCALATED")
+    alerts_sent()
+    assert "an alert failed: RuntimeError" in caplog.text and "9000000001" not in caplog.text
+
+
+def test_hanging_up_during_an_emergency_still_records_it(call, conn, monkeypatch):
+    real, begun = tools.run_once, threading.Event()
+
+    def slow(*args):
+        begun.set()
+        time.sleep(0.4)
+        return real(*args)
+
+    monkeypatch.setattr(tools, "run_once", slow)
+    tool = threading.Thread(target=call.run_tool, args=("t1", "escalate", RED_FLAG))
+    tool.start()
+    assert begun.wait(5)
+    assert call.finish([said("user", "खून नहीं रुक रहा")], "customer-ended-call") == "escalated"
+    tool.join()
 
 
 def test_the_correction_names_the_tool_and_has_no_digits():

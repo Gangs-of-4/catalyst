@@ -202,6 +202,15 @@ The demo build serves the same tools through **one** Vapi endpoint instead of `/
 - **Booking `source`** stays `phone` for agent bookings, as in §3.
 - **Tools per template:** each vertical lists its tools in `vertical.yaml` (`tools:`). The backend only registers and serves those; a tool not in the list returns the error text "Tool not available".
 
+### 1.10a Our own voice stack (added 2026-12-22, ADR-0040, not live)
+
+The voice service imports our code and calls the same tools directly, with no HTTP in between (`agents/voice_call.py`).
+
+- **Tools:** `tools.run_once(ctx, tool_call_id, name, args, allowed)`, also used by the Vapi webhook. A repeated `tool_call_id` gets the first result.
+- **Alerts:** jobs in `ctx.defer` run right after the tool, outside the call, even if saving the tool's result failed.
+- **Call record:** `calls.finish(conn, call_id, Report)` saves the transcript, outcome and after-call safety scan for both stacks. Our call ids start with `own-`. It waits up to 10 seconds for a tool that was still running at hang-up. A call that never connected isn't saved. There is no summary or recording.
+- **`ended_reason`:** `customer-ended-call`, `assistant-ended-call`, `exceeded-max-duration` or `voice-service-error`.
+
 ### 1.11 Wholesale tools (added 2026-11-10, v0.2)
 
 Same transport, auth, idempotency (`toolCallId`) and plain-text result rule as §1.10. Arguments below are what the voice LLM sends; results are plain text for the LLM, shown here as the facts they must contain.

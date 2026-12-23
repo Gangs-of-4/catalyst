@@ -42,6 +42,10 @@ class RunningCall:
     worker: PipelineWorker
     usage: Usage
     context: LLMContext
+    ended_reason: str = ""  # the first reason wins; Vapi's words, so the desk reads one vocabulary
+
+    def ended(self, reason: str) -> None:
+        self.ended_reason = self.ended_reason or reason
 
     async def greet(self) -> None:
         await self.worker.queue_frame(TTSSpeakFrame(self.call.greeting, append_to_context=True))
@@ -49,6 +53,7 @@ class RunningCall:
     async def end_after(self, seconds: float) -> None:
         """Say a goodbye and hang up once the call has run this long."""
         await asyncio.sleep(seconds)
+        self.ended("exceeded-max-duration")
         await self.worker.queue_frame(TTSSpeakFrame(TIME_UP, append_to_context=True))
         await self.worker.stop_when_done()
 
@@ -156,6 +161,13 @@ def build(
         processor_unusable_policy=ProcessorUnusablePolicy.CANCEL,
     )
 
+    running = RunningCall(call, worker, usage, context)
+
+    @worker.event_handler("on_pipeline_error")
+    async def failed(_worker, frame):
+        if frame.processor and not frame.processor.is_usable:
+            running.ended("voice-service-error")
+
     async def tool(params):
         if params.function_name == "end_call":
             if not_yet := await guard.before_ending(params.tool_call_id, late.running):
@@ -164,6 +176,7 @@ def build(
             await params.result_callback(
                 "OK", properties=FunctionCallResultProperties(run_llm=False)
             )
+            running.ended("assistant-ended-call")
             await worker.stop_when_done()
             return
         name, args = params.function_name, dict(params.arguments or {})
@@ -184,4 +197,4 @@ def build(
 
     for f in call.schemas:
         llm.register_function(f["name"], tool)
-    return RunningCall(call, worker, usage, context)
+    return running
