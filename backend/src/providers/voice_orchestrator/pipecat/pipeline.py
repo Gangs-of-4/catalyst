@@ -56,6 +56,9 @@ FLAKY = {
     ErrorCategory.RATE_LIMIT,
 }
 FLAKY_LIMIT, FLAKY_WINDOW_S = 2, 20.0
+# Errors from one part this close together are one failure: Pipecat reports a single refused
+# reconnect of the ear as two errors about 10 ms apart (review on #97).
+FLAKY_BURST_S = 1.0
 _alerts: set[asyncio.Task] = set()  # alerts still being sent after their call ended
 
 
@@ -72,7 +75,8 @@ class RunningCall:
 
     def gives_up(self, frame) -> bool:
         """Whether this error means the part is gone for this call: fatal, unusable, out of credit
-        (402 isn't marked unusable by Pipecat, review on #97), or flaky twice within 20 s."""
+        (402 isn't marked unusable by Pipecat, review on #97), or flaky twice within 20 s, where
+        errors less than a second apart count as one."""
         processor = frame.processor
         if frame.fatal or (processor is not None and not processor.is_usable):
             return True
@@ -84,6 +88,8 @@ class RunningCall:
         if category in FLAKY or category is None:
             now = time.monotonic()
             seen = [t for t in self._errors.get(id(processor), []) if now - t < FLAKY_WINDOW_S]
+            if seen and now - seen[-1] < FLAKY_BURST_S:
+                return False  # the same failure, reported twice
             seen.append(now)
             self._errors[id(processor)] = seen
             return len(seen) >= FLAKY_LIMIT

@@ -176,9 +176,25 @@ def test_repeated_rate_limits_give_up(failing, monkeypatch):
     """A 429 on every request (a plan limit) must not leave the caller waiting out the cap."""
     running, *_ = failing
     part = Part()
-    monkeypatch.setattr(pl.time, "monotonic", lambda: 50.0)
+    clock = [50.0]
+    monkeypatch.setattr(pl.time, "monotonic", lambda: clock[0])
     assert not running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+    clock[0] += 3
     assert running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+
+
+def test_one_refused_reconnect_doesnt_end_the_call(failing, monkeypatch):
+    """Review on #97: Pipecat reports one refused reconnect of the ear as two errors ~10 ms apart.
+    That is one failure; a second refusal seconds later still gives up."""
+    running, *_ = failing
+    ear = Part()
+    clock = [100.0]
+    monkeypatch.setattr(pl.time, "monotonic", lambda: clock[0])
+    assert not running.gives_up(error(ear, ErrorCategory.CONNECTIVITY))  # "Unable to connect"
+    clock[0] += 0.01
+    assert not running.gives_up(error(ear, ErrorCategory.CONNECTIVITY))  # "attempt 1 failed"
+    clock[0] += 4  # the next reconnect is refused too
+    assert running.gives_up(error(ear, ErrorCategory.CONNECTIVITY))
 
 
 def test_errors_with_no_part_never_add_up(failing):
