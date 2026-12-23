@@ -4,9 +4,12 @@ Sarvam can't speak it when it is down, so it is a recording, made once in the ag
 
     cd backend && python -m src.providers.voice_orchestrator.pipecat.apology
 
-That needs `SARVAM_API_KEY` and writes `apology_female.wav` and `apology_male.wav` next to this file
-(24 kHz, mono, 16-bit), to be committed. The words don't name a business type: the same recording
-serves every template. No Pipecat in here.
+That needs `SARVAM_API_KEY` and writes four files next to this file (24 kHz, mono, 16-bit), to be
+committed: `apology_<kind>_<voice>.wav` for both voices and both kinds:
+- `callback`: we have the caller's number, so a person will ring back;
+- `retry`: we don't (a web call), so the caller is asked to try again later.
+
+The words don't name a business type: the same recordings serve every template. No Pipecat here.
 """
 
 import base64
@@ -22,21 +25,25 @@ from ....core.config import env
 RATE = 24000  # pipeline.RATE_OUT: the call's output rate
 HERE = Path(__file__).parent
 VOICES = {"female": "ritu_hi_medical", "male": "rahul_hi_conversational"}  # as pipeline.VOICES
-# No gendered verb for the speaker, so one line serves both voices.
-LINE = "माफ़ कीजिए, अभी हमारी line में तकनीकी दिक्कत है। हमारी team आपको जल्दी call करेगी। धन्यवाद।"
+# No gendered verb for the speaker, so one line of each kind serves both voices.
+LINES = {
+    "callback": "माफ़ कीजिए, अभी हमारी line में तकनीकी दिक्कत है। हमारी team आपको जल्दी call करेगी। धन्यवाद।",
+    "retry": "माफ़ कीजिए, अभी हमारी line में तकनीकी दिक्कत है। कृपया थोड़ी देर बाद दोबारा call कीजिए। धन्यवाद।",
+}
 # Sarvam's REST text-to-speech. Field names from its docs, read 23 Dec 2026 (VERIFY on first run).
 TTS_URL = "https://api.sarvam.ai/text-to-speech"
 
 
-def path(voice: str) -> Path:
-    return HERE / f"apology_{voice if voice in VOICES else 'female'}.wav"
+def path(voice: str, kind: str = "callback") -> Path:
+    kind = kind if kind in LINES else "callback"
+    return HERE / f"apology_{kind}_{voice if voice in VOICES else 'female'}.wav"
 
 
-def load(voice: str) -> bytes | None:
+def load(voice: str, kind: str = "callback") -> bytes | None:
     """The recording as raw 16-bit mono PCM at the call's rate, or None if it's missing or isn't in
     that format (then the caller gets the callback without the spoken line)."""
     try:
-        with wave.open(str(path(voice)), "rb") as w:
+        with wave.open(str(path(voice, kind)), "rb") as w:
             if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, RATE):
                 return None
             return w.readframes(w.getnframes()) or None
@@ -48,13 +55,13 @@ def seconds(pcm: bytes) -> float:
     return len(pcm) / (2 * RATE)
 
 
-def generate(voice: str, key: str) -> bytes:
+def generate(voice: str, key: str, kind: str = "callback") -> bytes:
     """One recording from Sarvam, as WAV bytes in the call's format. Raises on any problem."""
     r = httpx.post(
         TTS_URL,
         headers={"api-subscription-key": key},
         json={
-            "text": LINE,
+            "text": LINES[kind],
             "target_language_code": "hi-IN",
             "speaker": VOICES[voice],
             "model": "bulbul:v4-flash",
@@ -79,11 +86,11 @@ def main() -> int:
     if not key:
         print("Set SARVAM_API_KEY first (in .env, never in a file you commit).")
         return 1
-    for voice in VOICES:
-        audio = generate(voice, key)
-        path(voice).write_bytes(audio)
-        print(f"Wrote {path(voice).name}: {seconds(load(voice) or b''):.1f} s")
-    print("Listen to both, then commit them.")
+    for kind in LINES:
+        for voice in VOICES:
+            path(voice, kind).write_bytes(generate(voice, key, kind))
+            print(f"Wrote {path(voice, kind).name}: {seconds(load(voice, kind) or b''):.1f} s")
+    print("Listen to all four, then commit them.")
     return 0
 
 

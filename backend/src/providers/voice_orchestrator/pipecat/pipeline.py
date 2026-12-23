@@ -3,7 +3,7 @@
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
@@ -21,6 +21,7 @@ from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
 from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.turns.user_start import ExternalUserTurnStartStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.utils.errors import ErrorCategory
 
 from ....agents.listening import HOLD_S, speakable
 from ....agents.tools import FAILOVER
@@ -38,6 +39,21 @@ TIME_UP = "माफ़ कीजिए, इस call का समय पूर�
 
 
 @dataclass
+class ApologyFrame(OutputAudioRawFrame):
+    """The recorded apology. A caller talking over it must not cut it off (review on #97)."""
+
+    interruptible: bool = field(default=False, init=False)
+
+
+# An error in one of these categories means the part won't work again in this call.
+GIVE_UP = {ErrorCategory.QUOTA, ErrorCategory.AUTHENTICATION, ErrorCategory.AUTHORIZATION}
+# These can pass; the same part failing this often this quickly means it won't.
+FLAKY = {ErrorCategory.SERVER, ErrorCategory.CONNECTIVITY, ErrorCategory.UNKNOWN}
+FLAKY_LIMIT, FLAKY_WINDOW_S = 2, 20.0
+_alerts: set[asyncio.Task] = set()  # alerts still being sent after their call ended
+
+
+@dataclass
 class RunningCall:
     call: VoiceCall
     worker: PipelineWorker
@@ -46,6 +62,24 @@ class RunningCall:
     audio_out: FrameProcessor | None = None  # the transport's output: the apology goes straight in
     ended_reason: str = ""  # the first reason wins; Vapi's words, so the desk reads one vocabulary
     failing_over: bool = False
+    _errors: dict = field(default_factory=dict)  # part -> when it failed, for FLAKY errors
+
+    def gives_up(self, frame) -> bool:
+        """Whether this error means the part is gone for this call: fatal, unusable, out of credit
+        (402 isn't marked unusable by Pipecat, review on #97), or flaky twice within 20 s."""
+        processor = frame.processor
+        if frame.fatal or (processor is not None and not processor.is_usable):
+            return True
+        category = getattr(frame, "category", None)
+        if category in GIVE_UP:
+            return True
+        if category in FLAKY or category is None:
+            now = time.monotonic()
+            seen = [t for t in self._errors.get(id(processor), []) if now - t < FLAKY_WINDOW_S]
+            seen.append(now)
+            self._errors[id(processor)] = seen
+            return len(seen) >= FLAKY_LIMIT
+        return False
 
     def ended(self, reason: str) -> None:
         self.ended_reason = self.ended_reason or reason
@@ -53,18 +87,23 @@ class RunningCall:
     async def fail_over(self, what: str) -> None:
         """A Sarvam part stopped working: never leave the caller in silence (task V7, #86).
 
-        The recorded apology goes straight to the output (Sarvam can't speak it now), an urgent
-        callback is logged so a person rings back, the team is told, and the call ends. Once."""
+        The recorded apology goes straight to the output (Sarvam can't speak it now). With the
+        caller's number, an urgent callback is logged and the recording says a person will ring
+        back; without one (a web call), it asks them to try again later and no empty callback is
+        made. The team is told without the caller waiting for it, and the call ends. Once."""
         if self.failing_over:
             return
         self.failing_over = True
         self.ended("voice-service-error")
         log.error("voice: call %s lost its %s, failing over", self.call.call_id, what)
-        callback = asyncio.create_task(asyncio.to_thread(self._callback, what))
-        pcm = apology.load(self.call.voice)
+        has_number = bool(getattr(self.call, "caller_phone", None))
+        callback = (
+            asyncio.create_task(asyncio.to_thread(self._callback, what)) if has_number else None
+        )
+        pcm = apology.load(self.call.voice, "callback" if has_number else "retry")
         if pcm and self.audio_out is not None:
             try:
-                await self.audio_out.queue_frame(OutputAudioRawFrame(pcm, RATE_OUT, 1))
+                await self.audio_out.queue_frame(ApologyFrame(pcm, RATE_OUT, 1))
                 await asyncio.sleep(apology.seconds(pcm) + 0.5)
             except Exception as e:  # the type only. The callback still goes ahead
                 log.error(
@@ -72,8 +111,14 @@ class RunningCall:
                 )
         elif not pcm:
             log.error("voice: no apology recording; run the apology script (#86)")
-        await asyncio.gather(callback, return_exceptions=True)
-        await asyncio.to_thread(health.sarvam_failed, what, self.call.call_id)
+        if callback is not None:
+            await asyncio.gather(callback, return_exceptions=True)
+        # The team's alert can take seconds (WhatsApp): never keep the caller on the line for it.
+        alert = asyncio.create_task(
+            asyncio.to_thread(health.sarvam_failed, what, self.call.call_id)
+        )
+        _alerts.add(alert)
+        alert.add_done_callback(_alerts.discard)
         await self.worker.cancel()
 
     def _callback(self, what: str) -> None:
@@ -218,7 +263,7 @@ def build(
 
     @worker.event_handler("on_pipeline_error")
     async def failed(_worker, frame):
-        if frame.fatal or (frame.processor and not frame.processor.is_usable):
+        if running.gives_up(frame):
             await running.fail_over(_part(frame.processor))
 
     async def tool(params):

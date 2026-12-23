@@ -3,6 +3,9 @@
 
 - Alerts go to the team's WhatsApp numbers (`TEAM_ALERT_WHATSAPP`, comma-separated) and to the log,
   at most once an hour per kind, and never carry a caller's words, name or number.
+  WhatsApp may refuse a free-form message to a number that hasn't written to us in 24 hours
+  (VERIFY; the Twilio sandbox works the same way), so the log line is the one that always lands.
+  Real WhatsApp needs an approved utility template for these alerts (D5).
 - Sarvam has no balance API (VERIFY), so "credit low" counts what our calls cost (`voice_spend`)
   against what the team prepaid (`SARVAM_PREPAID_RUPEES` since `SARVAM_PREPAID_SINCE`).
 """

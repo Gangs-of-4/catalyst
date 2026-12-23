@@ -3,15 +3,17 @@ is asked to call back, the team is told, and the call ends. Skipped where requir
 isn't installed; CI runs it in the "Voice service" job. No Sarvam call is made."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("pipecat")
 
-from pipecat.frames.frames import OutputAudioRawFrame  # noqa: E402
+from pipecat.frames.frames import ErrorFrame, OutputAudioRawFrame  # noqa: E402
 from pipecat.pipeline.worker import ProcessorUnusablePolicy  # noqa: E402
 from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
+from pipecat.utils.errors import ErrorCategory  # noqa: E402
 
 from src.agents.voice_call import VoiceCall  # noqa: E402
 from src.providers.voice_orchestrator.pipecat import apology, health, server  # noqa: E402
@@ -41,7 +43,8 @@ class Call:
     voice = "female"
     call_id = "own-test"
 
-    def __init__(self):
+    def __init__(self, caller_phone="+919876543210"):
+        self.caller_phone = caller_phone
         self.tools = []
 
     def run_tool(self, tool_call_id, name, args):
@@ -61,10 +64,15 @@ def failing(monkeypatch):
 
 def test_the_caller_hears_the_apology_and_a_person_calls_back(failing, monkeypatch):
     running, call, worker, out = failing
-    monkeypatch.setattr(apology, "load", lambda voice: b"\x00\x01" * 2400)
+    kinds = []
+    monkeypatch.setattr(
+        apology, "load", lambda voice, kind: kinds.append(kind) or b"\x00\x01" * 2400
+    )
     asyncio.run(running.fail_over("voice (text to speech)"))
     (frame,) = out.played
     assert isinstance(frame, OutputAudioRawFrame) and frame.sample_rate == pl.RATE_OUT
+    assert frame.interruptible is False  # the caller talking over it can't cut it off
+    assert kinds == ["callback"]
     ((tool_call_id, name, args),) = call.tools
     assert name == "create_callback" and args["urgent"] and args["reason"] == "failover"
     assert tool_call_id == "own-test:service-down"  # retried, it changes nothing
@@ -75,14 +83,14 @@ def test_the_caller_hears_the_apology_and_a_person_calls_back(failing, monkeypat
 
 def test_without_a_recording_the_callback_still_happens(failing, monkeypatch):
     running, call, worker, out = failing
-    monkeypatch.setattr(apology, "load", lambda voice: None)
+    monkeypatch.setattr(apology, "load", lambda voice, kind: None)
     asyncio.run(running.fail_over("ear (speech to text)"))
     assert out.played == [] and len(call.tools) == 1 and worker.cancelled == 1
 
 
 def test_it_fails_over_once(failing, monkeypatch):
     running, call, worker, _ = failing
-    monkeypatch.setattr(apology, "load", lambda voice: None)
+    monkeypatch.setattr(apology, "load", lambda voice, kind: None)
 
     async def twice():
         await asyncio.gather(running.fail_over("voice"), running.fail_over("ear"))
@@ -93,7 +101,7 @@ def test_it_fails_over_once(failing, monkeypatch):
 
 def test_a_failed_callback_still_ends_the_call(failing, monkeypatch):
     running, call, worker, _ = failing
-    monkeypatch.setattr(apology, "load", lambda voice: None)
+    monkeypatch.setattr(apology, "load", lambda voice, kind: None)
 
     def broken(*_):
         raise RuntimeError("database down")
@@ -101,6 +109,75 @@ def test_a_failed_callback_still_ends_the_call(failing, monkeypatch):
     call.run_tool = broken
     asyncio.run(running.fail_over("voice"))
     assert worker.cancelled == 1
+
+
+def test_without_the_callers_number_it_asks_them_to_call_again(failing, monkeypatch):
+    """A web call has no number: no empty callback, and no promise that someone will ring back."""
+    running, call, worker, out = failing
+    call.caller_phone = None
+    kinds = []
+    monkeypatch.setattr(apology, "load", lambda voice, kind: kinds.append(kind) or b"\x00\x01" * 10)
+    asyncio.run(running.fail_over("brain (language model)"))
+    assert kinds == ["retry"] and call.tools == [] and worker.cancelled == 1
+
+
+def test_a_slow_team_alert_never_keeps_the_caller_waiting(failing, monkeypatch):
+    running, call, worker, out = failing
+    monkeypatch.setattr(apology, "load", lambda voice, kind: None)
+    monkeypatch.setattr(health, "sarvam_failed", lambda what, call_id: time.sleep(1.5))
+
+    async def go():
+        began = time.monotonic()
+        await running.fail_over("voice")
+        took = time.monotonic() - began
+        await asyncio.gather(*pl._alerts)  # let the alert finish before the loop closes
+        return took
+
+    assert asyncio.run(go()) < 1.0 and worker.cancelled == 1
+
+
+class Part:
+    is_usable = True
+
+
+def error(processor, category=None, fatal=False):
+    return ErrorFrame(error="x", fatal=fatal, processor=processor, category=category)
+
+
+@pytest.mark.parametrize(
+    "category", [ErrorCategory.QUOTA, ErrorCategory.AUTHENTICATION, ErrorCategory.AUTHORIZATION]
+)
+def test_out_of_credit_or_a_bad_key_gives_up_at_once(failing, category):
+    running, *_ = failing
+    assert running.gives_up(error(Part(), category))
+
+
+def test_a_flaky_part_gives_up_on_its_second_error_in_20_seconds(failing, monkeypatch):
+    running, *_ = failing
+    brain, ear = Part(), Part()
+    clock = [100.0]
+    monkeypatch.setattr(pl.time, "monotonic", lambda: clock[0])
+    assert not running.gives_up(error(brain, ErrorCategory.SERVER))
+    assert not running.gives_up(error(ear, ErrorCategory.SERVER))  # another part: counted apart
+    clock[0] += 25  # the first one is too old to count
+    assert not running.gives_up(error(brain, ErrorCategory.CONNECTIVITY))
+    clock[0] += 5
+    assert running.gives_up(error(brain, ErrorCategory.SERVER))
+
+
+def test_errors_about_the_request_never_give_up(failing):
+    running, *_ = failing
+    part = Part()
+    for _ in range(3):
+        assert not running.gives_up(error(part, ErrorCategory.CONTENT_FILTERED))
+        assert not running.gives_up(error(part, ErrorCategory.RATE_LIMIT))
+
+
+def test_fatal_or_unusable_still_gives_up(failing):
+    running, *_ = failing
+    gone = Part()
+    gone.is_usable = False
+    assert running.gives_up(error(gone)) and running.gives_up(error(Part(), fatal=True))
 
 
 @pytest.mark.parametrize(

@@ -151,15 +151,21 @@ def test_the_recording_loads_only_in_the_calls_format(tmp_path, monkeypatch):
     apology.path("female").write_bytes(wav())
     pcm = apology.load("female")
     assert pcm is not None and apology.seconds(pcm) == pytest.approx(0.1)
+    assert apology.load("female", "retry") is None  # its own file
+    apology.path("female", "retry").write_bytes(wav(frames=4800))
+    assert apology.seconds(apology.load("female", "retry")) == pytest.approx(0.2)
     apology.path("male").write_bytes(wav(rate=16000))
     assert apology.load("male") is None
     apology.path("female").write_bytes(b"not a wav")
     assert apology.load("female") is None
-    assert apology.path("robot").name == "apology_female.wav"
+    assert apology.path("robot").name == "apology_callback_female.wav"
+    assert apology.path("male", "nonsense").name == "apology_callback_male.wav"
 
 
-def test_the_line_names_no_business_type():
-    assert "clinic" not in apology.LINE.lower() and "doctor" not in apology.LINE.lower()
+def test_the_lines_name_no_business_type_and_only_one_promises_a_call():
+    for line in apology.LINES.values():
+        assert "clinic" not in line.lower() and "doctor" not in line.lower()
+    assert "call करेगी" in apology.LINES["callback"] and "call करेगी" not in apology.LINES["retry"]
 
 
 def test_generate_checks_what_sarvam_sends(monkeypatch):
