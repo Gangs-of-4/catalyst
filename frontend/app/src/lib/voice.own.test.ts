@@ -118,6 +118,16 @@ describe("startOwnCall", () => {
     expect(ev.onEnded).not.toHaveBeenCalled();
   });
 
+  it("says the call dropped when a live connection fails, instead of a quiet hang-up", async () => {
+    const ev = events();
+    await startOwnCall("https://voice.example.test", "t", ev);
+    FakePeer.last.become("connected");
+    FakePeer.last.become("failed");
+    expect(ev.onError).toHaveBeenCalledWith(expect.stringMatching(/dropped/));
+    expect(ev.onEnded).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalled();
+  });
+
   it("shows the service's own sentence when it refuses the call, and releases the microphone", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "All lines are busy. Please try again in a minute." }), {
