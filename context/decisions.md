@@ -57,6 +57,7 @@ ADR log for Catalyst. One entry per significant, actually-made decision — neve
 | ADR-0040 | Target voice stack: self-hosted Pipecat + Sarvam in India | Accepted — **supersedes ADR-0008, ADR-0021**; *replaces ADR-0029 at the switch* | Deferred paid |
 | ADR-0041 | Vercel rewrites `/api` to the backend for first-party session cookies | Accepted — *amends ADR-0036 decision 4* | Free tier with limits |
 | ADR-0043 | Move the frontend from Vercel Hobby to Cloudflare Workers (static assets) | **Proposed** — *would supersede ADR-0036; would carry ADR-0041's `/api` forwarding over as a Worker script* | Free tier with limits |
+| ADR-0045 | Host for our voice service: Oracle Cloud Always Free, with Cloudflare TURN (D3, V5) | **Proposed** — *answers the voice-host part of D3* | Free tier with limits |
 
 ---
 
@@ -643,6 +644,43 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 
 ---
 
+### ADR-0045: Host for our voice service — Oracle Cloud Always Free, with Cloudflare TURN (D3, V5)
+
+- **Date:** 2026-12-24
+- **Status:** **Proposed** — the team agreed to try Oracle Always Free with no paid upgrade without asking. The server does not exist yet.
+- **Cost implication:** Free tier with limits.
+- **Answers:** the voice-service host part of D3, and the TURN question in `context/voice-stack.md` §7. The backend and database hosts are not changed here.
+
+**Context:** A call on our own stack (ADR-0040) is one open connection for its whole length, so the voice service cannot run on Vercel. It needs an always-on host that allows UDP for WebRTC, ideally in India. Speech and the language model run at Sarvam, so the host mainly moves audio. Many mobile networks block direct WebRTC, so a TURN server is also needed.
+
+**Options compared:**
+
+| Host | Cost | Notes |
+|---|---|---|
+| Oracle Cloud Always Free, Ampere A1 | Free | Up to 2 OCPU and 12 GB in total, home region only. Idle instances may be reclaimed. ARM processor |
+| Oracle Cloud Always Free, E2.1.Micro | Free | 1/8 OCPU and 1 GB. Likely too small for live calls (not tested) |
+| Azure for Students | $100 credit, no card | Testing only (issue #84): one per student, not transferable. Needs a working college email |
+| A member's laptop | Free | Not always on. Local testing only |
+
+**Decision (proposed):**
+1. Run the voice service on an Oracle Always Free A1 instance with Ubuntu 24.04, in the account's home region. Start with 1 OCPU and 6 GB, and resize up to 2 OCPU and 12 GB if load tests need it.
+2. HTTPS through a reverse proxy on the same machine, so the service itself keeps listening on `127.0.0.1`. A domain name is needed (VERIFY a free option).
+3. Automatic restart with systemd, and `/healthz` as the health check.
+4. Deploy from GitHub Actions after CI passes on `main`.
+5. TURN: Cloudflare's TURN service. 1,000 GB a month is free (VERIFY whether it needs a card). The browser gets short-lived credentials, never the account key.
+6. No paid upgrade (including Oracle Pay As You Go) without the team's agreement.
+
+**Current state (24 Dec 2026):** the network and public subnet exist. Creating the A1 instance fails with "Out of capacity", at both 2 OCPU / 12 GB and 1 OCPU / 6 GB.
+
+**If capacity does not appear:** the team chooses between retrying longer, Oracle Pay As You Go (needs a card, can be charged above the free limits), or Azure for Students for testing only.
+
+**Consequences and risks:**
+- Oracle may reclaim an idle Always Free instance: over 7 days, CPU, network and memory all under 20%. A quiet voice server could meet this.
+- One server is a single point of failure. While it is down, calls go to Vapi as long as we keep it (V7); after V8 removes Vapi, there is no such fallback.
+- ARM: check that everything in `backend/requirements-voice.txt` installs (VERIFY).
+- How many calls one server can hold is not measured.
+- Data: call audio goes to Sarvam and the database is in Singapore, so the residency rule still applies before any real patient call. The home region of the server must be recorded here (VERIFY).
+
 ## Open decisions
 
 Not yet decided. Do not resolve these in code; keep the relevant part behind an interface or config until the team decides. Add owner and date to the row when decided.
@@ -651,7 +689,7 @@ Not yet decided. Do not resolve these in code; keep the relevant part behind an 
 |---|---|---|
 | D1 | Voice stack for the pilot | Decided 2026-10-27 by the team lead: Vapi (ADR-0029). Decided 2026-12-22 by the team: replace it with Pipecat + Sarvam (ADR-0040). |
 | D2 | Real phone number for the pilot | → ADR-0030 (Proposed). Provider decided by spike S1. |
-| D3 | Hosting | **Today:** the backend runs on Vercel, Singapore (`sin1`), with Neon; Render is kept only as a rollback. ADR-0039 (Proposed) still says Render: a Proposed ADR for the move to Vercel is due as step 7 of issue #71. **Open:** the always-on host for the voice service (ADR-0040, `context/voice-stack.md` §7), and the pilot host. Speech runs at Sarvam, not on our server, so the old RAM budget no longer applies. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
+| D3 | Hosting | **Today:** the backend runs on Vercel, Singapore (`sin1`), with Neon; Render is kept only as a rollback. ADR-0039 (Proposed) still says Render: a Proposed ADR for the move to Vercel is due as step 7 of issue #71. **Voice service host:** ADR-0045 (Proposed). **Open:** the pilot host. Speech runs at Sarvam, not on our server, so the old RAM budget no longer applies. Docs disagree: `open-source/open-source.md` says Always Free may now be 2 OCPU / 12 GB; `context/architecture.md` §10 and ADR-0003 assume 4 OCPU / 24 GB. VERIFY on the team's own account. Residency of hosted components ties into ADR-0029. |
 | D4 | Pricing vs cost | Pricing hypothesis: ₹3,000 for up to 500 minutes. Our earlier estimate put effective AI call cost at roughly ₹6–9/min; if that holds, a fully used Starter plan costs more to serve than it earns. Measure real per-minute cost during the pilot, before Gate 1. |
 | D5 | WhatsApp Business setup | Reminders, alerts and summaries need the WhatsApp Business Platform, approved utility templates and per-message charges (VERIFY current pricing — the change listed for Oct 2026 in `open-source.md` needs re-checking). Repeating urgent alerts and reminders outside a 24-hour window are paid template messages. Business verification can take time — start early. |
 | D6 | Work-area owners | Areas A–D in `context/team.md`. Owners TBD. |
