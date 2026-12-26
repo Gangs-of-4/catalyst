@@ -484,7 +484,7 @@ Auth column: **public**, **user** (session, scoped to the user's business; `401 
 
 ### 6.2a Scheduled tick (ADR-0044)
 
-`POST /api/internal/tick`, from our Cloudflare Worker's Cron Trigger every 5 minutes, never from a browser: no session and no CSRF header. Header `X-Tick-Secret` must equal the backend's `TICK_SECRET` (32+ characters, compared in constant time): `401 UNAUTHENTICATED` otherwise, `503 TICK_NOT_CONFIGURED` when the backend has no secret. Runs every job in `backend/src/workers/tick.py` and returns `{ok: true, late_by_s, jobs: {<name>: "ok" | "failed"}}`. `late_by_s` is how far past twice the interval (`TICK_EVERY_S`, default 300) the tick came; a late tick is logged as missed.
+`POST /api/internal/tick`, from our Cloudflare Worker's Cron Triggers (every 15 minutes 08:30–21:15 IST, every hour at night), never from a browser: no session and no CSRF header. Header `X-Tick-Secret` must equal the backend's `TICK_SECRET` (32+ characters, compared in constant time): `401 UNAUTHENTICATED` otherwise, `503 TICK_NOT_CONFIGURED` when the backend has no secret. Runs every job in `backend/src/workers/tick.py` and returns `{ok: true, late_by_s, jobs: {<name>: "ok" | "failed"}}`. A tick counts as late when it comes more than 1.5 intervals after the last one (`TICK_DAY_S`, default 900; `TICK_NIGHT_S`, default 3600; around the day/night switch the longer one counts); it is then logged as missed and `late_by_s` is how far past one interval it came, else 0. A job that fails is rolled back before the next one runs.
 
 ### 6.3 Call token for our own voice stack (ADR-0040, issue #85)
 

@@ -1,7 +1,5 @@
 """ADR-0044 / pilot-ready plan D-6: the scheduled tick the Cloudflare Worker's cron calls."""
 
-from datetime import timedelta
-
 import pytest
 from conftest import FIXED_NOW
 from fastapi.testclient import TestClient
@@ -13,28 +11,47 @@ from src.workers import tick
 SECRET = "t" * 40
 
 
+def at(hour, minute=0, day=0):
+    """A moment in IST on the test's fixed day (FIXED_NOW is 09:00 IST)."""
+    from datetime import timedelta
+
+    return FIXED_NOW.replace(hour=hour, minute=minute) + timedelta(days=day)
+
+
 @pytest.fixture
 def client(isolated, monkeypatch):
-    monkeypatch.delenv("TICK_SECRET", raising=False)
-    monkeypatch.delenv("TICK_EVERY_S", raising=False)
+    for name in ("TICK_SECRET", "TICK_DAY_S", "TICK_NIGHT_S"):
+        monkeypatch.delenv(name, raising=False)
     with TestClient(app) as c:
         yield c
 
 
-def secret(isolated, value=SECRET):
-    isolated.write_text(f"TICK_SECRET={value}\n", encoding="utf-8")
+def secret(isolated, value=SECRET, extra=""):
+    isolated.write_text(f"TICK_SECRET={value}\n{extra}", encoding="utf-8")
 
 
 def post(client, key=SECRET):
     return client.post("/api/internal/tick", headers={"X-Tick-Secret": key})
 
 
-def last(raw_conn=None):
+def tick_at(client, monkeypatch, moment):
+    monkeypatch.setattr(config, "now", lambda: moment)
+    return post(client).json()
+
+
+def last():
     conn = db.connect_unchecked()
     try:
         return tick.last_tick(conn)
     finally:
         conn.close()
+
+
+def missed_logs(caplog):
+    return [r.getMessage() for r in caplog.records if "since the last tick" in r.getMessage()]
+
+
+# --- the endpoint ------------------------------------------------------------------------------
 
 
 def test_without_a_secret_the_tick_is_off(client, isolated):
@@ -59,15 +76,49 @@ def test_a_tick_is_recorded_and_needs_no_session_or_csrf_header(client, isolated
     assert last() == FIXED_NOW.replace(microsecond=0)
 
 
-def test_a_missed_tick_is_logged(client, isolated, monkeypatch, caplog):
+# --- how often, and missed ticks (review on #104) ----------------------------------------------
+
+
+def test_day_and_night_intervals():
+    assert tick.interval_s(at(8, 30)) == 900 and tick.interval_s(at(21, 15)) == 900
+    assert tick.interval_s(at(8, 29)) == 3600 and tick.interval_s(at(21, 16)) == 3600
+    assert tick.interval_s(at(2)) == 3600
+
+
+def test_one_missed_day_tick_is_logged(client, isolated, monkeypatch, caplog):
     secret(isolated)
-    assert post(client).json()["late_by_s"] == 0
-    monkeypatch.setattr(config, "now", lambda: FIXED_NOW + timedelta(minutes=8))
-    assert post(client).json()["late_by_s"] == 0  # within twice the interval: on time
-    monkeypatch.setattr(config, "now", lambda: FIXED_NOW + timedelta(minutes=40))
-    assert post(client).json()["late_by_s"] == 32 * 60 - 300
-    missed = [r.getMessage() for r in caplog.records if "since the last tick" in r.getMessage()]
-    assert missed == ["tick: 32 min since the last tick, about 5 missed"]
+    assert tick_at(client, monkeypatch, at(9))["late_by_s"] == 0
+    assert tick_at(client, monkeypatch, at(9, 20))["late_by_s"] == 0  # within 1.5 intervals
+    r = tick_at(client, monkeypatch, at(9, 50))  # the 9:35 tick never came
+    assert r["late_by_s"] == 30 * 60 - 900
+    assert missed_logs(caplog) == ["tick: 30 min since the last tick, about 1 missed"]
+
+
+def test_a_missed_night_tick_is_logged(client, isolated, monkeypatch, caplog):
+    secret(isolated)
+    tick_at(client, monkeypatch, at(23))
+    assert tick_at(client, monkeypatch, at(0, day=1))["late_by_s"] == 0
+    assert tick_at(client, monkeypatch, at(2, day=1))["late_by_s"] == 3600
+    assert missed_logs(caplog) == ["tick: 120 min since the last tick, about 1 missed"]
+
+
+def test_the_day_night_switch_is_not_a_miss(client, isolated, monkeypatch, caplog):
+    secret(isolated)
+    tick_at(client, monkeypatch, at(21, 15))  # the day's last tick
+    assert tick_at(client, monkeypatch, at(22))["late_by_s"] == 0  # the night's first
+    for hour in (23, 0, 1, 2, 3, 4, 5, 6, 7, 8):  # the night's hourly ticks, the last at 8:00
+        tick_at(client, monkeypatch, at(hour, day=0 if hour == 23 else 1))
+    assert tick_at(client, monkeypatch, at(8, 30, day=1))["late_by_s"] == 0  # the day's first
+    assert missed_logs(caplog) == []
+
+
+def test_the_intervals_can_be_changed(client, isolated, monkeypatch):
+    secret(isolated, extra="TICK_DAY_S=60\n")
+    tick_at(client, monkeypatch, at(9))
+    assert tick_at(client, monkeypatch, at(9, 3))["late_by_s"] == 120
+
+
+# --- jobs --------------------------------------------------------------------------------------
 
 
 def test_every_job_runs_and_one_failing_job_doesnt_stop_the_others(client, isolated, monkeypatch):
@@ -87,8 +138,45 @@ def test_every_job_runs_and_one_failing_job_doesnt_stop_the_others(client, isola
     assert seen[0] == "first" and len(seen) == 2
 
 
-def test_the_interval_can_be_changed(client, isolated, monkeypatch):
-    isolated.write_text(f"TICK_SECRET={SECRET}\nTICK_EVERY_S=60\n", encoding="utf-8")
-    post(client)
-    monkeypatch.setattr(config, "now", lambda: FIXED_NOW + timedelta(minutes=3))
-    assert post(client).json()["late_by_s"] == 120
+def write(conn, key):
+    conn.execute(
+        "INSERT INTO ops_state (key, value, updated_at) VALUES (?, ?, ?)", (key, "v", db.stamp())
+    )
+
+
+def saved(key):
+    conn = db.connect_unchecked()
+    try:
+        return conn.execute("SELECT 1 FROM ops_state WHERE key = ?", (key,)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def test_a_failed_jobs_half_done_writes_are_not_saved_by_the_next_job(
+    client, isolated, monkeypatch
+):
+    secret(isolated)
+
+    def half_done(conn):
+        write(conn, "half-done")
+        raise RuntimeError("stopped halfway")
+
+    monkeypatch.setattr(
+        tick, "JOBS", [("half", half_done), ("good", lambda conn: write(conn, "good"))]
+    )
+    assert post(client).json()["jobs"] == {"half": "failed", "good": "ok"}
+    assert not saved("half-done") and saved("good")
+
+
+def test_a_sql_error_in_one_job_doesnt_break_the_next(client, isolated, monkeypatch):
+    """On Postgres a failed statement aborts the transaction until a rollback."""
+    secret(isolated)
+
+    def bad_sql(conn):
+        conn.execute("SELECT * FROM ops_state WHERE no_such_column = 1")
+
+    monkeypatch.setattr(
+        tick, "JOBS", [("bad", bad_sql), ("good", lambda conn: write(conn, "after"))]
+    )
+    assert post(client).json()["jobs"] == {"bad": "failed", "good": "ok"}
+    assert saved("after")

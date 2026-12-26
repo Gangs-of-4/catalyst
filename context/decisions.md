@@ -648,15 +648,15 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 
 - **Date:** 2026-12-23
 - **Status:** **Proposed** — built behind a secret in the PR that adds `backend/src/workers/tick.py` (pilot-ready plan D-6). Needs the team's yes before the first real job (reminders, C9) relies on it.
-- **Cost implication:** Free tier with limits. Workers Free allows 5 Cron Triggers per account and 100,000 requests a day (VERIFY); a 5-minute tick is 288 a day.
+- **Cost implication:** Free tier with limits. Workers Free allows 5 Cron Triggers per account and 100,000 requests a day (VERIFY); this uses 2 triggers and about 70 requests a day. **Neon is the real limit:** its free plan has a monthly compute allowance and suspends the database when it runs out (VERIFY), and each tick keeps it awake for a few minutes. A 5-minute tick around the clock would use roughly 180 CU-hours a month at the smallest size, so the schedule below is an estimated ~40.
 - **Answers:** D7 (scheduler). Celery beat, the old default, needs an always-on worker and Redis, which we don't run.
 
 **Context:** The backend is on Vercel (D-5), where nothing runs between requests, and Vercel Hobby's own cron runs at most once a day. Reminders (C9), repeating urgent alerts (C6) and the weekly summary (C10) need something to run every few minutes. The frontend already has a Cloudflare Worker (ADR-0043), on the team's account.
 
 **Decision (proposed):**
-1. The Worker gets a Cron Trigger, every 5 minutes (`frontend/wrangler.jsonc`). Its `scheduled` handler calls `POST /api/internal/tick` on the backend with a shared secret (`TICK_SECRET`: a Worker secret set by the deploy workflow, and a backend env var).
+1. The Worker gets two Cron Triggers (`frontend/wrangler.jsonc`): every 15 minutes in the day (08:30–21:15 IST) and every hour at night. The night tick is slower to save Neon's allowance; a red-flag call at night still alerts at once, only the repeat of that alert waits up to an hour (team decision on #104). Its `scheduled` handler calls `POST /api/internal/tick` on the backend with a shared secret (`TICK_SECRET`: a Worker secret set by the deploy workflow, and a backend env var).
 2. The backend checks the secret (constant time) and runs the jobs registered in `backend/src/workers/tick.py`. Each job is a plain function of an unchecked connection, safe to run twice, and a failing job never stops the others.
-3. The backend notes each tick (`ops_state`), and logs a tick that comes more than twice the interval late as missed, so a stopped cron shows up.
+3. The backend notes each tick (`ops_state`), and logs a tick that comes more than 1.5 intervals after the last one as missed, so a stopped cron shows up. A failing job is rolled back before the next one runs.
 
 **Consequences:** Two free services must both be up for jobs to run; a missed tick only delays jobs, which catch up at the next one. Jobs must finish within the backend's function limit (60 s on Vercel). If the voice service's always-on host (V5, #84) lands, running the scheduler there instead is an alternative worth comparing then.
 

@@ -6,8 +6,8 @@
 // browser sees one origin and the HttpOnly session cookie stays first-party (ADR-0041). No other logic
 // and no storage. Webhooks (Vapi, Twilio) call the backend directly, not through here.
 //
-// It also holds the backend's clock (ADR-0044): a Cron Trigger (wrangler.jsonc) runs `scheduled`
-// every few minutes, which calls POST /api/internal/tick with the shared TICK_SECRET (a Worker
+// It also holds the backend's clock (ADR-0044): two Cron Triggers (wrangler.jsonc) run `scheduled`
+// every 15 minutes in the day and every hour at night, which calls POST /api/internal/tick with the shared TICK_SECRET (a Worker
 // secret). The backend on Vercel runs nothing between requests, so this is what runs its reminders,
 // repeating alerts and summaries.
 

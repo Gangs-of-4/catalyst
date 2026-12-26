@@ -78,8 +78,6 @@ CREATE TABLE IF NOT EXISTS voice_stacks (
   stack TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
--- What each call on our own voice stack cost at Sarvam, in rupees (issue #86). Sarvam has no balance
--- API (VERIFY), so the low-credit alert counts our own spend against the prepaid amount.
 -- Small facts about the service itself, not any business's data: e.g. when the scheduled tick
 -- last ran (ADR-0044). No tenant_id: nothing here belongs to a business.
 CREATE TABLE IF NOT EXISTS ops_state (
@@ -87,6 +85,8 @@ CREATE TABLE IF NOT EXISTS ops_state (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- What each call on our own voice stack cost at Sarvam, in rupees (issue #86). Sarvam has no balance
+-- API (VERIFY), so the low-credit alert counts our own spend against the prepaid amount.
 CREATE TABLE IF NOT EXISTS voice_spend (
   call_id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id),
