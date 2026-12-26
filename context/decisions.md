@@ -663,23 +663,25 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 | A member's laptop | Free | Not always on. Local testing only |
 
 **Decision (proposed):**
-1. Run the voice service on an Oracle Always Free A1 instance with Ubuntu 24.04, in the account's home region. Start with 1 OCPU and 6 GB, and resize up to 2 OCPU and 12 GB if load tests need it.
+1. Run the voice service on an Oracle Always Free A1 instance with Ubuntu 24.04, in the account's home region, India South (Hyderabad). Start with 1 OCPU and 6 GB, and resize up to 2 OCPU and 12 GB if load tests need it.
 2. HTTPS through a reverse proxy on the same machine, so the service itself keeps listening on `127.0.0.1`. A domain name is needed (VERIFY a free option).
 3. Automatic restart with systemd, and `/healthz` as the health check.
 4. Deploy from GitHub Actions after CI passes on `main`.
-5. TURN: Cloudflare's TURN service. 1,000 GB a month is free (VERIFY whether it needs a card). The browser gets short-lived credentials, never the account key.
-6. No paid upgrade (including Oracle Pay As You Go) without the team's agreement.
+5. TURN: Cloudflare's TURN service. The first 1,000 GB a month are free, then $0.05 a GB (Cloudflare's TURN FAQ). VERIFY whether it needs a card. Both ends get ICE servers, not only the browser: the backend creates short-lived credentials for the browser, and the voice service creates its own. The Cloudflare key stays on those two servers and never reaches the browser.
+6. UDP ports for WebRTC are opened in both the Oracle security list and Ubuntu's own firewall.
+7. No paid upgrade (including Oracle Pay As You Go, or TURN use above the free limit) without the team's agreement.
 
-**Current state (24 Dec 2026):** the network and public subnet exist. Creating the A1 instance fails with "Out of capacity", at both 2 OCPU / 12 GB and 1 OCPU / 6 GB.
+**Current state (26 Dec 2026):** the network and public subnet exist. Creating the A1 instance fails with "Out of capacity", at both 2 OCPU / 12 GB and 1 OCPU / 6 GB. A script in Cloud Shell on the team account now retries about every 5 minutes.
 
 **If capacity does not appear:** the team chooses between retrying longer, Oracle Pay As You Go (needs a card, can be charged above the free limits), or Azure for Students for testing only.
 
 **Consequences and risks:**
 - Oracle may reclaim an idle Always Free instance: over 7 days, CPU, network and memory all under 20%. A quiet voice server could meet this.
 - One server is a single point of failure. While it is down, calls go to Vapi as long as we keep it (V7); after V8 removes Vapi, there is no such fallback.
+- WebRTC: the instance knows only its private address, and the public IP is mapped outside it (VERIFY). Without ICE servers in the voice service (`server.py` sets none today), calls would likely connect with no sound. Not tested on a server.
 - ARM: check that everything in `backend/requirements-voice.txt` installs (VERIFY).
 - How many calls one server can hold is not measured.
-- Data: call audio goes to Sarvam and the database is in Singapore, so the residency rule still applies before any real patient call. The home region of the server must be recorded here (VERIFY).
+- Data: call audio goes to Sarvam and the database is in Singapore, so the residency rule still applies before any real patient call. The server's home region is India South (Hyderabad).
 
 ## Open decisions
 
