@@ -7,39 +7,55 @@ unchecked connection (D7), registered in `JOBS`, and must be safe to run twice.
 
 **How often:** every 15 minutes in the day (08:30–21:15 IST) and every hour at night. Each tick
 wakes the Neon database for a few minutes, and Neon's free plan has a monthly compute allowance
-(review on #104), so the tick can't run every 5 minutes around the clock.
+(review on #104), so the tick can't run every 5 minutes around the clock. The tick is also the
+fastest anything scheduled can repeat, an urgent alert included.
 
-A tick that comes more than 1.5 intervals after the last one is logged as missed, so a stopped cron
-shows up. Around the day/night switch the longer interval counts, so the switch itself isn't "missed".
+**Missed ticks:** from the last tick, the schedule says when the next one was due. A tick that comes
+more than 5 minutes after that is late, and the schedule's slots in between are the missed ones, so
+a stopped cron shows up at any hour, the day/night switch included (review on #104).
 """
 
 from collections.abc import Callable
-from datetime import datetime, time
+from datetime import UTC, datetime, timedelta
 
 from ..core import config, db
-from ..core.config import env
 from ..core.log import log
 
-DAY_EVERY_S, NIGHT_EVERY_S = 900, 3600  # the Worker's two crons (frontend/wrangler.jsonc)
-DAY_FROM, DAY_TO = time(8, 30), time(21, 15)  # IST; the day cron is 03:00–15:45 UTC
-LATE_AFTER = 1.5  # intervals
+# The Worker's crons in frontend/wrangler.jsonc, in UTC: keep the two in step.
+DAY_HOURS_UTC = range(3, 16)  # every 15 minutes, 03:00-15:45 UTC = 08:30-21:15 IST
+NIGHT_HOURS_UTC = (16, 17, 18, 19, 20, 21, 22, 23, 0, 1, 2)  # at :30 = 22:00-08:00 IST, hourly
+GRACE_S = 300  # a cron tick can come a little late; this much isn't a miss
 LAST_TICK = "last_tick"
 
 # (name, job). Each job takes an unchecked connection and works across businesses itself.
 JOBS: list[tuple[str, Callable[[db.Conn], None]]] = []
 
 
-def _seconds(name: str, default: int) -> int:
-    raw = env(name)
-    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+def is_slot(at: datetime) -> bool:
+    """Whether a cron tick is due at this minute."""
+    utc = at.astimezone(UTC)
+    if utc.hour in DAY_HOURS_UTC:
+        return utc.minute % 15 == 0
+    return utc.hour in NIGHT_HOURS_UTC and utc.minute == 30
 
 
-def interval_s(at: datetime) -> int:
-    """How often a tick is due at this moment: day or night (IST)."""
-    clock = at.astimezone(config.IST).time()
-    if DAY_FROM <= clock <= DAY_TO:
-        return _seconds("TICK_DAY_S", DAY_EVERY_S)
-    return _seconds("TICK_NIGHT_S", NIGHT_EVERY_S)
+def next_slot(after: datetime) -> datetime:
+    """The first tick due strictly after `after` (minute precision). Never more than an hour off."""
+    t = after.astimezone(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    for _ in range(24 * 60):
+        if is_slot(t):
+            return t
+        t += timedelta(minutes=1)
+    raise ValueError("no tick slot in a day")  # only if the schedule constants are broken
+
+
+def missed_slots(before: datetime, now: datetime) -> int:
+    """Slots due after the last tick that are more than the grace older than now."""
+    count, t = 0, next_slot(before)
+    while t < now - timedelta(seconds=GRACE_S):
+        count += 1
+        t = next_slot(t)
+    return count
 
 
 def last_tick(conn: db.Conn) -> datetime | None:
@@ -51,20 +67,19 @@ def last_tick(conn: db.Conn) -> datetime | None:
 
 
 def run(conn: db.Conn, jobs: list[tuple[str, Callable[[db.Conn], None]]] | None = None) -> dict:
-    """One tick: note it, say if one or more were missed, then run every job. A failing job's
-    writes are rolled back, so they can't be saved by the next job or break it."""
+    """One tick: note it, say if any were missed, then run every job. A failing job's writes are
+    rolled back, so they can't be saved by the next job or break it."""
     now = config.now()
     before = last_tick(conn)
     late_by = 0
     if before is not None:
-        gap = (now - before).total_seconds()
-        expected = max(interval_s(before), interval_s(now))  # the switch isn't a miss
-        if gap > LATE_AFTER * expected:
-            late_by = int(gap - expected)
+        due = next_slot(before)
+        if (now - due).total_seconds() > GRACE_S:
+            late_by = int((now - due).total_seconds())
             log.warning(
                 "tick: %d min since the last tick, about %d missed",
-                gap // 60,
-                max(1, int(gap // expected) - 1),
+                (now - before).total_seconds() // 60,
+                missed_slots(before, now),
             )
     with conn:
         conn.execute(

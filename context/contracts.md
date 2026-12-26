@@ -395,7 +395,7 @@ Name: {name}  Phone: {phone}
 Reply DONE {code} or mark done on the desk screen.
 ```
 
-It repeats every `alerts.repeat_minutes` (from `vertical.yaml`, proposed default 5) until marked done on WhatsApp or in the web inbox. `{code}` is a short per-alert code.
+It repeats every `alerts.repeat_minutes` (from `vertical.yaml`, proposed default 5) until marked done on WhatsApp or in the web inbox. Repeats run on the scheduled tick (§6.2a, ADR-0044), so the tick is the lower limit: in practice every 15 minutes in the day (08:30–21:15 IST) and every hour at night, whatever the setting says. `{code}` is a short per-alert code.
 
 **Urgent callback alert** (`create_callback` with `urgent: true`) uses the same shape with the heading "URGENT callback".
 
@@ -484,7 +484,7 @@ Auth column: **public**, **user** (session, scoped to the user's business; `401 
 
 ### 6.2a Scheduled tick (ADR-0044)
 
-`POST /api/internal/tick`, from our Cloudflare Worker's Cron Triggers (every 15 minutes 08:30–21:15 IST, every hour at night), never from a browser: no session and no CSRF header. Header `X-Tick-Secret` must equal the backend's `TICK_SECRET` (32+ characters, compared in constant time): `401 UNAUTHENTICATED` otherwise, `503 TICK_NOT_CONFIGURED` when the backend has no secret. Runs every job in `backend/src/workers/tick.py` and returns `{ok: true, late_by_s, jobs: {<name>: "ok" | "failed"}}`. A tick counts as late when it comes more than 1.5 intervals after the last one (`TICK_DAY_S`, default 900; `TICK_NIGHT_S`, default 3600; around the day/night switch the longer one counts); it is then logged as missed and `late_by_s` is how far past one interval it came, else 0. A job that fails is rolled back before the next one runs.
+`POST /api/internal/tick`, from our Cloudflare Worker's Cron Triggers (every 15 minutes 08:30–21:15 IST, every hour at night), never from a browser: no session and no CSRF header. Header `X-Tick-Secret` must equal the backend's `TICK_SECRET` (32+ characters, compared in constant time): `401 UNAUTHENTICATED` otherwise, `503 TICK_NOT_CONFIGURED` when the backend has no secret. Runs every job in `backend/src/workers/tick.py` and returns `{ok: true, late_by_s, jobs: {<name>: "ok" | "failed"}}`. From the last tick, the schedule gives when the next one was due; a tick that comes more than 5 minutes after that is late. It is then logged as missed, with the schedule's slots in between counted, and `late_by_s` is how far past the due time it came, else 0. The schedule lives in two places that must match: `frontend/wrangler.jsonc` and `backend/src/workers/tick.py`. A job that fails is rolled back before the next one runs.
 
 ### 6.3 Call token for our own voice stack (ADR-0040, issue #85)
 

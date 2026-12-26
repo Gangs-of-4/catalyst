@@ -656,7 +656,8 @@ ADR-0029 and ADR-0031 were accepted on 2026-10-27, and ADR-0040 on 2026-12-22. T
 **Decision (proposed):**
 1. The Worker gets two Cron Triggers (`frontend/wrangler.jsonc`): every 15 minutes in the day (08:30–21:15 IST) and every hour at night. The night tick is slower to save Neon's allowance; a red-flag call at night still alerts at once, only the repeat of that alert waits up to an hour (team decision on #104). Its `scheduled` handler calls `POST /api/internal/tick` on the backend with a shared secret (`TICK_SECRET`: a Worker secret set by the deploy workflow, and a backend env var).
 2. The backend checks the secret (constant time) and runs the jobs registered in `backend/src/workers/tick.py`. Each job is a plain function of an unchecked connection, safe to run twice, and a failing job never stops the others.
-3. The backend notes each tick (`ops_state`), and logs a tick that comes more than 1.5 intervals after the last one as missed, so a stopped cron shows up. A failing job is rolled back before the next one runs.
+3. The backend notes each tick (`ops_state`). From the last tick the schedule gives when the next was due; a tick more than 5 minutes after that is logged as missed, with the slots in between counted, so a stopped cron shows up at any hour, the day/night switch included. A failing job is rolled back before the next one runs.
+4. **The tick is the fastest anything scheduled can repeat.** An urgent alert set to repeat every `alerts.repeat_minutes` (5 in `vertical.yaml`) can repeat only every 15 minutes in the day and every hour at night with this schedule. Nothing uses that setting yet; the alert job must treat the tick as its lower limit.
 
 **Consequences:** Two free services must both be up for jobs to run; a missed tick only delays jobs, which catch up at the next one. Jobs must finish within the backend's function limit (60 s on Vercel). If the voice service's always-on host (V5, #84) lands, running the scheduler there instead is an alternative worth comparing then.
 
@@ -672,7 +673,7 @@ Not yet decided. Do not resolve these in code; keep the relevant part behind an 
 | D4 | Pricing vs cost | Pricing hypothesis: ₹3,000 for up to 500 minutes. Our earlier estimate put effective AI call cost at roughly ₹6–9/min; if that holds, a fully used Starter plan costs more to serve than it earns. Measure real per-minute cost during the pilot, before Gate 1. |
 | D5 | WhatsApp Business setup | Reminders, alerts and summaries need the WhatsApp Business Platform, approved utility templates and per-message charges (VERIFY current pricing — the change listed for Oct 2026 in `open-source.md` needs re-checking). Repeating urgent alerts and reminders outside a 24-hour window are paid template messages. Business verification can take time — start early. |
 | D6 | Work-area owners | Areas A–D in `context/team.md`. Owners TBD. |
-| D7 | Scheduler for reminders, summaries and health alerts | → ADR-0044 (Proposed): a Cloudflare Worker Cron Trigger calls the backend's `POST /api/internal/tick` every 5 minutes. |
+| D7 | Scheduler for reminders, summaries and health alerts | → ADR-0044 (Proposed): a Cloudflare Worker Cron Trigger calls the backend's `POST /api/internal/tick` every 15 minutes in the day (08:30–21:15 IST) and every hour at night. |
 
 ---
 

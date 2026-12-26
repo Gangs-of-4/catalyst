@@ -11,13 +11,6 @@ from src.workers import tick
 SECRET = "t" * 40
 
 
-def at(hour, minute=0, day=0):
-    """A moment in IST on the test's fixed day (FIXED_NOW is 09:00 IST)."""
-    from datetime import timedelta
-
-    return FIXED_NOW.replace(hour=hour, minute=minute) + timedelta(days=day)
-
-
 @pytest.fixture
 def client(isolated, monkeypatch):
     for name in ("TICK_SECRET", "TICK_DAY_S", "TICK_NIGHT_S"):
@@ -76,46 +69,58 @@ def test_a_tick_is_recorded_and_needs_no_session_or_csrf_header(client, isolated
     assert last() == FIXED_NOW.replace(microsecond=0)
 
 
-# --- how often, and missed ticks (review on #104) ----------------------------------------------
+# --- the schedule and missed ticks (reviews on #104) ------------------------------------------
 
 
-def test_day_and_night_intervals():
-    assert tick.interval_s(at(8, 30)) == 900 and tick.interval_s(at(21, 15)) == 900
-    assert tick.interval_s(at(8, 29)) == 3600 and tick.interval_s(at(21, 16)) == 3600
-    assert tick.interval_s(at(2)) == 3600
+def at(hour, minute=0, second=0, day=0):
+    """A moment in IST on the test's fixed day (FIXED_NOW is 09:00 IST)."""
+    from datetime import timedelta
+
+    return FIXED_NOW.replace(hour=hour, minute=minute, second=second) + timedelta(days=day)
 
 
-def test_one_missed_day_tick_is_logged(client, isolated, monkeypatch, caplog):
+def test_the_slots_match_the_workers_two_crons():
+    assert tick.is_slot(at(8, 30)) and tick.is_slot(at(8, 45)) and tick.is_slot(at(21, 15))
+    assert not tick.is_slot(at(8, 40)) and not tick.is_slot(at(21, 30))
+    assert tick.is_slot(at(22)) and tick.is_slot(at(8)) and not tick.is_slot(at(22, 15))
+    assert tick.next_slot(at(21, 15)) == at(22) and tick.next_slot(at(8)) == at(8, 30)
+    assert tick.next_slot(at(19, 45, 20)) == at(20)
+
+
+@pytest.mark.parametrize(
+    ("last", "now", "missed"),
+    [
+        (at(8), at(9, 30), 4),  # the clinic's first hour: 08:30, 08:45, 09:00, 09:15
+        (at(7), at(8, 30), 1),  # 08:00, the night's last
+        (at(21), at(22), 1),  # 21:15, the day's last
+        (at(19, 45, 20), at(21, 15, 20), 5),  # 20:00 to 21:00, each tick 20 s late
+        (at(9), at(9, 50), 2),  # in the day
+        (at(23), at(2, day=1), 2),  # at night: 00:00, 01:00
+    ],
+)
+def test_missed_ticks_are_logged_at_any_hour(
+    client, isolated, monkeypatch, caplog, last, now, missed
+):
     secret(isolated)
-    assert tick_at(client, monkeypatch, at(9))["late_by_s"] == 0
-    assert tick_at(client, monkeypatch, at(9, 20))["late_by_s"] == 0  # within 1.5 intervals
-    r = tick_at(client, monkeypatch, at(9, 50))  # the 9:35 tick never came
-    assert r["late_by_s"] == 30 * 60 - 900
-    assert missed_logs(caplog) == ["tick: 30 min since the last tick, about 1 missed"]
+    tick_at(client, monkeypatch, last)
+    r = tick_at(client, monkeypatch, now)
+    assert r["late_by_s"] == int((now - tick.next_slot(last)).total_seconds())
+    (log,) = missed_logs(caplog)
+    assert log.endswith(f"about {missed} missed")
 
 
-def test_a_missed_night_tick_is_logged(client, isolated, monkeypatch, caplog):
+def test_a_full_day_of_ticks_on_time_or_20_seconds_late_never_alarms(
+    client, isolated, monkeypatch, caplog
+):
+    from datetime import timedelta
+
     secret(isolated)
-    tick_at(client, monkeypatch, at(23))
-    assert tick_at(client, monkeypatch, at(0, day=1))["late_by_s"] == 0
-    assert tick_at(client, monkeypatch, at(2, day=1))["late_by_s"] == 3600
-    assert missed_logs(caplog) == ["tick: 120 min since the last tick, about 1 missed"]
-
-
-def test_the_day_night_switch_is_not_a_miss(client, isolated, monkeypatch, caplog):
-    secret(isolated)
-    tick_at(client, monkeypatch, at(21, 15))  # the day's last tick
-    assert tick_at(client, monkeypatch, at(22))["late_by_s"] == 0  # the night's first
-    for hour in (23, 0, 1, 2, 3, 4, 5, 6, 7, 8):  # the night's hourly ticks, the last at 8:00
-        tick_at(client, monkeypatch, at(hour, day=0 if hour == 23 else 1))
-    assert tick_at(client, monkeypatch, at(8, 30, day=1))["late_by_s"] == 0  # the day's first
+    for delay in (0, 20):
+        t = tick.next_slot(at(9)) + timedelta(seconds=delay)
+        for _ in range(70):  # day and night slots, past both switches
+            tick_at(client, monkeypatch, t)
+            t = tick.next_slot(t) + timedelta(seconds=delay)
     assert missed_logs(caplog) == []
-
-
-def test_the_intervals_can_be_changed(client, isolated, monkeypatch):
-    secret(isolated, extra="TICK_DAY_S=60\n")
-    tick_at(client, monkeypatch, at(9))
-    assert tick_at(client, monkeypatch, at(9, 3))["late_by_s"] == 120
 
 
 # --- jobs --------------------------------------------------------------------------------------
