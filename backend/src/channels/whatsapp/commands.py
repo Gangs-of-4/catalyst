@@ -254,6 +254,19 @@ _DAY_COUNT = re.compile(
     + "|".join(w for w in NUMBER_WORDS if w.isascii())
     + r"))\s*(?:din|days?|दिन)(?!\w)"
 )
+# "laga do", "kar do", "कर दो", "chhutti do": give or do it, not the number 2. But "do baje" is 2.
+_DO_VERB = re.compile(
+    r"(?<![\w\u0900-\u097f])"
+    + r"(kar|kr|kara|karwa|karva|de|laga|lga|rakh|daal|dal|likh|bata|bana|bhej|chhutti|chutti|leave|"
+    + r"कर|करा|करवा|दे|लगा|रख|डाल|लिख|बता|बना|भेज|छुट्टी)\s+(?:do|दो)"
+    + r"(?![\w\u0900-\u097f])"
+    + r"(?!\s*(?:-|(?:baje|bje|बजे|se|से|tak|तक|din|days?|दिन|ghant|घंट|hours?|haft|हफ्त|week|mahin|महीन)))"
+)
+# "kal ek din ki chhutti" is just tomorrow. Not "ek din baad" or "ek din chhod ke".
+_ONE_DAY = re.compile(
+    r"(?<![\w\u0900-\u097f])(?:1|one|ek|एक)\s*(?:din|day|दिन)(?=\s+(?:(?:ki|ka|की)\s+)?"
+    r"(?:chhutti|chutti|chuti|chhuti|leave|off|holiday|छुट्टी)(?![\w\u0900-\u097f]))"
+)
 _CLOCK = re.compile(r"baje|bje|बजे|o'clock|\d\s*[:.]\s*\d|\d\s*[ap]\.?m")
 
 
@@ -268,6 +281,7 @@ def _parse_schedule(t: str, s: dict, today: date) -> Command | None:
         rest = rest.replace(phrase, " ")
     if _words(rest, *UNCLEAR):
         return None
+    t = _ONE_DAY.sub(" ", t)
     d = parse_date(t, today)
     days = {parse_date(w, today) for w in t.split()} - {None}
     if len(days) > 1 or len(_DAY_MONTH.findall(t)) > 1 or (d and d < today):
@@ -276,7 +290,7 @@ def _parse_schedule(t: str, s: dict, today: date) -> Command | None:
     t_no_doc = re.sub(r"\b(?:dr\.?|doctor)\s+[a-z]+", " ", t)
     # Strip "28/10" and "28 oct" so the date's number isn't read as the hour.
     no_dates = _DAY_MONTH.sub(" ", t_no_doc)
-    no_dates = re.sub(r"\b(?:kar|de)\s+do\b", " ", no_dates)  # "kar do" is not 2
+    no_dates = _DO_VERB.sub(" ", no_dates)
     numbers = re.findall(r"\d+(?:[:.]\d+)?", no_dates)
     numbers += [w for w in no_dates.split() if w in NUMBER_WORDS]
     tm = parse_time(no_dates) if re.search(r"\d|baje|बजे", no_dates) else None

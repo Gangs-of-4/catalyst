@@ -454,3 +454,40 @@ def test_a_walk_in_read_by_the_llm_gets_a_normal_number(client, isolated, monkey
     assert "Done ✅" in send(client, "haan")
     row = demo_conn().execute("SELECT phone FROM bookings WHERE name = 'Test Caller'").fetchone()
     assert row["phone"] == "+919000000001"
+
+
+@pytest.mark.parametrize(
+    "text, intent, day, time",
+    [
+        ("kal chhutti laga do", "block_day", 28, None),
+        ("kal chhutti rakh do", "block_day", 28, None),
+        ("kal chhutti do", "block_day", 28, None),
+        ("monday ko chhutti laga do ji", "block_day", 2, None),
+        ("कल छुट्टी कर दो", "block_day", 28, None),
+        ("कल छुट्टी लगा दो", "block_day", 28, None),
+        ("kal chhutti hai patients ko bata do", "block_day", 28, None),
+        ("kal ek din ki chhutti laga do", "block_day", 28, None),
+        ("kal paanch baje tak laga do", "early_close", 28, "17:00"),
+        ("kal gyarah baje se laga do", "late_start", 28, "11:00"),
+        ("aaj 5 baje ke baad chhutti laga do", "early_close", 27, "17:00"),
+        ("kal do baje se laga do", "late_start", 28, "14:00"),
+    ],
+)
+def test_do_after_a_verb_is_not_two(settings, text, intent, day, time):
+    cmd = parse_rules(text, settings, TODAY)
+    assert cmd, text
+    assert (cmd.intent, int(cmd.date[-2:]), cmd.time) == (intent, day, time)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kal do din chhutti",
+        "kal laga do din ki chhutti",
+        "kal laga do ghante ki chhutti",
+        "kal ek din baad chhutti",
+        "kal ek din chhod ke chhutti",
+    ],
+)
+def test_do_before_days_or_hours_is_still_two(settings, text):
+    assert parse_rules(text, settings, TODAY) is None
