@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("pipecat")
 
-from pipecat.frames.frames import ErrorFrame, OutputAudioRawFrame  # noqa: E402
+from pipecat.frames.frames import ErrorFrame, OutputAudioRawFrame, StartFrame  # noqa: E402
 from pipecat.pipeline.worker import ProcessorUnusablePolicy  # noqa: E402
 from pipecat.processors.frame_processor import FrameProcessor  # noqa: E402
 from pipecat.utils.errors import ErrorCategory  # noqa: E402
@@ -59,6 +59,7 @@ def failing(monkeypatch):
     monkeypatch.setattr(apology, "seconds", lambda pcm: 0.0)  # don't wait out the recording
     call, worker, out = Call(), Worker(), Out()
     running = pl.RunningCall(call, worker, SimpleNamespace(), SimpleNamespace(), audio_out=out)
+    running.connected.set()
     return running, call, worker, out
 
 
@@ -131,7 +132,7 @@ def test_without_the_callers_number_it_asks_them_to_call_again(failing, monkeypa
 def test_a_slow_team_alert_never_keeps_the_caller_waiting(failing, monkeypatch):
     running, call, worker, out = failing
     monkeypatch.setattr(apology, "load", lambda voice, kind: None)
-    monkeypatch.setattr(health, "sarvam_failed", lambda what, call_id: time.sleep(1.5))
+    monkeypatch.setattr(health, "sarvam_failed", lambda *_, **__: time.sleep(1.5))
 
     async def go():
         began = time.monotonic()
@@ -298,3 +299,114 @@ def test_each_call_counts_its_spend(conn, monkeypatch):
         (conn.tid, "own-spend"),
     ).fetchall()
     assert [r["rupees"] for r in rows] == [60.0]
+
+
+# --- Sarvam already down when the call starts ---------------------------------------------------
+
+
+def test_the_apology_waits_for_the_call_to_connect(failing, monkeypatch):
+    running, _, worker, out = failing
+    running.connected.clear()
+    monkeypatch.setattr(apology, "load", lambda voice, kind: b"\x00\x01" * 10)
+
+    async def go():
+        task = asyncio.create_task(running.fail_over("brain (language model)"))
+        await asyncio.sleep(0.1)
+        early = list(out.played)
+        running.connected.set()
+        await task
+        return early
+
+    assert asyncio.run(go()) == [] and len(out.played) == 1 and worker.cancelled == 1
+
+
+def test_a_call_that_never_connects_still_ends(failing, monkeypatch):
+    running, call, worker, out = failing
+    running.connected.clear()
+    told = []
+    monkeypatch.setattr(pl, "CONNECT_WAIT_S", 0.05)
+    monkeypatch.setattr(apology, "load", lambda voice, kind: b"\x00\x01" * 10)
+    monkeypatch.setattr(health, "sarvam_failed", lambda *_, **said: told.append(said))
+
+    async def go():
+        await running.fail_over("brain (language model)")
+        await asyncio.gather(*pl._alerts)
+
+    asyncio.run(go())
+    assert out.played == [] and worker.cancelled == 1 and len(call.tools) == 1
+    assert told == [{"heard": False, "callback": True}]
+
+
+class Down(FrameProcessor):
+    """An ear whose account is empty: it fails the moment the call is built."""
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame):
+            await self.push_error("402", category=ErrorCategory.QUOTA)
+        await self.push_frame(frame, direction)
+
+
+class Quiet(FrameProcessor):
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+def test_a_caller_hears_the_apology_when_sarvam_is_down_from_the_start(conn, monkeypatch):
+    """A real WebRTC call inside this process: the recording must arrive as sound, not just be
+    queued. Before the fix all of it was lost and the caller heard silence."""
+    from aiortc import AudioStreamTrack, RTCPeerConnection, RTCSessionDescription
+
+    monkeypatch.setattr(health, "_last_failure", 0.0)
+    health._last_alert.clear()
+    # No STUN, so no network.
+    monkeypatch.setattr(server, "_webrtc", server.SmallWebRTCRequestHandler())
+    monkeypatch.setattr(pl, "_hear", lambda *_: Down())
+    monkeypatch.setattr(pl, "_speak", lambda *_: Quiet())
+    half = pl.RATE_OUT // 880  # a 440 Hz tone for one second: the codec drops a flat signal
+    loud = (b"\x00\x20" * half + b"\x00\xe0" * half) * 440
+    monkeypatch.setattr(apology, "load", lambda voice, kind: loud)
+
+    async def go():
+        pc, heard = RTCPeerConnection(), []
+
+        @pc.on("track")
+        def on_track(track):
+            async def listen():
+                while True:
+                    heard.append(int(abs((await track.recv()).to_ndarray()).max()))
+
+            pc.listening = asyncio.create_task(listen())
+
+        pc.addTrack(AudioStreamTrack())
+        pc.createDataChannel("events")
+        await pc.setLocalDescription(await pc.createOffer())
+        body = server.Offer(business="demo-clinic", sdp=pc.localDescription.sdp, type="offer")
+        who = server.Who(public_id="demo-clinic", max_seconds=30)
+        answer = await server._connect(body, who, "not-a-key")
+        assert server._calls, "the call is running"
+        await asyncio.sleep(0.5)  # a slower network: the failure comes well before the connection
+        await pc.setRemoteDescription(RTCSessionDescription(**answer))
+        await asyncio.wait_for(asyncio.gather(*server._calls), 15)
+        await pc.close()
+        pc.listening.cancel()
+        return sum(level > 1000 for level in heard) * 0.02
+
+    assert asyncio.run(go()) > 0.7, "most of the one-second recording was heard"
+
+
+def test_the_service_asks_for_its_public_address(monkeypatch):
+    monkeypatch.delenv("VOICE_STUN_URL", raising=False)
+    monkeypatch.delenv("VOICE_LOCAL", raising=False)
+    assert [s.urls for s in server.ice_servers()] == [server.STUN_URL]
+    assert server._webrtc._ice_servers is not None, "calls are given this list"
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    assert server.ice_servers() == [], "a local test doesn't wait for it"
+    monkeypatch.setenv("VOICE_STUN_URL", "stun:example.com:3478")
+    assert [s.urls for s in server.ice_servers()] == ["stun:example.com:3478"]
+    monkeypatch.setenv("VOICE_STUN_URL", "off")
+    assert server.ice_servers() == []
+    monkeypatch.setenv("VOICE_STUN_URL", "https://example.com")
+    with pytest.raises(ValueError, match="VOICE_STUN_URL"):
+        server.ice_servers()

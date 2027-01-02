@@ -78,11 +78,18 @@ def test_a_failed_send_never_breaks_anything(monkeypatch):
 def test_a_sarvam_failure_is_failing_for_ten_minutes_and_alerts(monkeypatch, sent):
     monkeypatch.setenv("TEAM_ALERT_WHATSAPP", "98765 43210")
     assert health.status(now=5000) == "ok"
-    health.sarvam_failed("voice (text to speech)", "own-abc", now=5000)
+    health.sarvam_failed("voice (text to speech)", "own-abc", now=5000, heard=True, callback=True)
     assert health.status(now=5000 + 60) == "failing"
     assert health.status(now=5000 + health.FAILING_FOR_S) == "ok"
     _, body = sent[0]
     assert "voice (text to speech)" in body and "own-abc" in body
+    assert "heard the apology, and an urgent callback was logged" in body
+
+
+def test_the_alert_never_claims_a_callback_or_apology_that_wasnt(monkeypatch, sent):
+    monkeypatch.setenv("TEAM_ALERT_WHATSAPP", "98765 43210")
+    health.sarvam_failed("voice (text to speech)", "own-abc", now=5000, heard=False, callback=False)
+    assert "did NOT hear the apology, and no callback was logged" in sent[0][1]
 
 
 # --- credit ------------------------------------------------------------------------------------

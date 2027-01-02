@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Literal
 
 import uvicorn
+from aiortc import RTCIceServer
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -70,8 +71,23 @@ def add_cors(target: FastAPI, origins: list[str]) -> None:
         )
 
 
+STUN_URL = "stun:stun.cloudflare.com:3478"
+
+
+def ice_servers() -> list[RTCIceServer]:
+    """How this service learns its public address. A cloud server sees only its private one, and an
+    answer with only that connects nobody outside. Off by default for local testing, which doesn't
+    need it and where asking can take 5 s (one wait for every network adapter)."""
+    url = env("VOICE_STUN_URL", "off" if env("VOICE_LOCAL") == "1" else STUN_URL)
+    if url.lower() == "off":
+        return []
+    if not url.startswith("stun:"):
+        raise ValueError("VOICE_STUN_URL must look like stun:host:port, or be off.")
+    return [RTCIceServer(urls=url)]
+
+
 add_cors(app, allowed_origins())
-_webrtc = SmallWebRTCRequestHandler()
+_webrtc = SmallWebRTCRequestHandler(ice_servers=ice_servers())
 _calls: set[asyncio.Task] = set()
 _connecting = 0  # offers accepted but not yet in `_calls`: they hold a line too
 _used: dict[str, int] = {}  # call ids already started, until their token expires: one call each
@@ -285,6 +301,7 @@ async def _run(
 
     @transport.event_handler("on_client_connected")
     async def connected(_transport, _client):
+        running.connected.set()
         await asyncio.to_thread(call.start)
         await running.greet()
 

@@ -163,6 +163,7 @@ Don't settle these in code. Write a Proposed ADR or ask the team.
 
 - **Host.** It must be always on, and must allow UDP for WebRTC. The live host must be on the team's Catalyst account (issue #69). Azure for Students gives $100 for 12 months with no card, but it is one subscription per student and can't be transferred, so use it **for testing V5 only**. Whether it allows commercial use, and an India region, is not confirmed (VERIFY). Google Cloud and Oracle need a card. How many calls one server can hold is not measured.
 - **TURN server.** Many mobile networks block direct WebRTC. Without TURN those calls connect with no sound. V5 must choose one.
+- **STUN is settled:** the voice service asks a STUN server for its public address (`VOICE_STUN_URL`, default Cloudflare's), because a cloud server sees only its private one. STUN doesn't replace TURN.
 - **Where the audio goes.** Sarvam is an Indian company, but where it processes and stores our data is not confirmed (VERIFY; ADR-0029, D3). **Sarvam keeps data forever until the workspace owner sets a retention period** (Settings → Workspace → Data policy). Set it before any partner uses this.
 - **Whose account.** The prototype used a member's own key. Live use needs a key on the team's account (issue #69).
 - **Limits.** Pay-as-you-go allows 60 model requests a minute. At about 8 a minute per call, that is roughly 7 calls at once (estimate).

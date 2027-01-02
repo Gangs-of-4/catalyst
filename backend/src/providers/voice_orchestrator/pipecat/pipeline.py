@@ -59,6 +59,9 @@ FLAKY_LIMIT, FLAKY_WINDOW_S = 2, 20.0
 # Errors from one part this close together are one failure: Pipecat reports a single refused
 # reconnect of the ear as two errors about 10 ms apart (review on #97).
 FLAKY_BURST_S = 1.0
+# Sarvam can fail before the caller is connected (an empty account fails at once); sound sent then is
+# lost. Connecting takes well under a second, or a few on a slow network.
+CONNECT_WAIT_S = 10.0
 _alerts: set[asyncio.Task] = set()  # alerts still being sent after their call ended
 
 
@@ -71,6 +74,8 @@ class RunningCall:
     audio_out: FrameProcessor | None = None  # the transport's output: the apology goes straight in
     ended_reason: str = ""  # the first reason wins; Vapi's words, so the desk reads one vocabulary
     failing_over: bool = False
+    # Set by the voice service once the caller can hear us. A new transport must set it too.
+    connected: asyncio.Event = field(default_factory=asyncio.Event)
     _errors: dict = field(default_factory=dict)  # part -> when it failed, for FLAKY errors
 
     def gives_up(self, frame) -> bool:
@@ -104,7 +109,10 @@ class RunningCall:
         The recorded apology goes straight to the output (Sarvam can't speak it now). With the
         caller's number, an urgent callback is logged and the recording says a person will ring
         back; without one (a web call), it asks them to try again later and no empty callback is
-        made. The team is told without the caller waiting for it, and the call ends. Once."""
+        made. The team is told without the caller waiting for it, and the call ends. Once.
+
+        If the call is still connecting, the recording waits for it: played earlier, it is lost and
+        the caller hears only silence before the hang-up."""
         if self.failing_over:
             return
         self.failing_over = True
@@ -115,19 +123,26 @@ class RunningCall:
             asyncio.create_task(asyncio.to_thread(self._callback, what)) if has_number else None
         )
         pcm = apology.load(self.call.voice, "callback" if has_number else "retry")
+        heard = False
         if pcm and self.audio_out is not None:
             try:
+                await asyncio.wait_for(self.connected.wait(), CONNECT_WAIT_S)
                 await self.audio_out.queue_frame(ApologyFrame(pcm, RATE_OUT, 1))
                 await asyncio.sleep(apology.seconds(pcm) + 0.5)
+                heard = True
+            except TimeoutError:
+                log.error("voice: call %s never connected, no apology", self.call.call_id)
             except Exception as e:  # the type only. The callback still goes ahead
                 log.error(
                     "voice: call %s apology not played: %s", self.call.call_id, type(e).__name__
                 )
         elif not pcm:
             log.error("voice: no apology recording; run the apology script (#86)")
+        logged = callback is not None
         if callback is not None:
             (saved,) = await asyncio.gather(callback, return_exceptions=True)
             if isinstance(saved, BaseException):  # the recording already promised a callback
+                logged = False
                 log.error(
                     "voice: call %s callback not saved: %s", self.call.call_id, type(saved).__name__
                 )
@@ -143,7 +158,9 @@ class RunningCall:
                 lost.add_done_callback(_alerts.discard)
         # The team's alert can take seconds (WhatsApp): never keep the caller on the line for it.
         alert = asyncio.create_task(
-            asyncio.to_thread(health.sarvam_failed, what, self.call.call_id)
+            asyncio.to_thread(
+                health.sarvam_failed, what, self.call.call_id, heard=heard, callback=logged
+            )
         )
         _alerts.add(alert)
         alert.add_done_callback(_alerts.discard)
@@ -161,6 +178,8 @@ class RunningCall:
         )
 
     async def greet(self) -> None:
+        if self.failing_over:  # the apology is what this caller hears
+            return
         await self.worker.queue_frame(TTSSpeakFrame(self.call.greeting, append_to_context=True))
 
     async def end_after(self, seconds: float) -> None:
