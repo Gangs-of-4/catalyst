@@ -76,8 +76,9 @@ STUN_URL = "stun:stun.cloudflare.com:3478"
 
 def ice_servers() -> list[RTCIceServer]:
     """How this service learns its public address. A cloud server sees only its private one, and an
-    answer with only that connects nobody outside. `VOICE_STUN_URL=off` turns it off (no internet)."""
-    url = env("VOICE_STUN_URL", STUN_URL)
+    answer with only that connects nobody outside. Off by default for local testing, which doesn't
+    need it and where asking can take 5 s (one wait for every network adapter)."""
+    url = env("VOICE_STUN_URL", "off" if env("VOICE_LOCAL") == "1" else STUN_URL)
     if url.lower() == "off":
         return []
     if not url.startswith("stun:"):

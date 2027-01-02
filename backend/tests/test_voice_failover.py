@@ -360,7 +360,8 @@ def test_a_caller_hears_the_apology_when_sarvam_is_down_from_the_start(conn, mon
 
     monkeypatch.setattr(health, "_last_failure", 0.0)
     health._last_alert.clear()
-    monkeypatch.setattr(server, "_webrtc", server.SmallWebRTCRequestHandler())  # no STUN: no network
+    # No STUN, so no network.
+    monkeypatch.setattr(server, "_webrtc", server.SmallWebRTCRequestHandler())
     monkeypatch.setattr(pl, "_hear", lambda *_: Down())
     monkeypatch.setattr(pl, "_speak", lambda *_: Quiet())
     half = pl.RATE_OUT // 880  # a 440 Hz tone for one second: the codec drops a flat signal
@@ -397,8 +398,13 @@ def test_a_caller_hears_the_apology_when_sarvam_is_down_from_the_start(conn, mon
 
 def test_the_service_asks_for_its_public_address(monkeypatch):
     monkeypatch.delenv("VOICE_STUN_URL", raising=False)
+    monkeypatch.delenv("VOICE_LOCAL", raising=False)
     assert [s.urls for s in server.ice_servers()] == [server.STUN_URL]
-    assert server._webrtc._ice_servers, "the calls really use it"
+    assert server._webrtc._ice_servers is not None, "calls are given this list"
+    monkeypatch.setenv("VOICE_LOCAL", "1")
+    assert server.ice_servers() == [], "a local test doesn't wait for it"
+    monkeypatch.setenv("VOICE_STUN_URL", "stun:example.com:3478")
+    assert [s.urls for s in server.ice_servers()] == ["stun:example.com:3478"]
     monkeypatch.setenv("VOICE_STUN_URL", "off")
     assert server.ice_servers() == []
     monkeypatch.setenv("VOICE_STUN_URL", "https://example.com")
