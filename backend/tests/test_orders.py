@@ -472,3 +472,15 @@ def test_order_list_pages(shop):
     assert [o["id"] for o in first["orders"]] == ids[:0:-1] and first["next_before_id"] == ids[1]
     rest = shop.get("/api/orders", params={"limit": 2, "before_id": first["next_before_id"]}).json()
     assert [o["id"] for o in rest["orders"]] == ids[:1] and rest["next_before_id"] is None
+
+
+def test_a_days_total_can_be_larger_than_a_postgres_integer(shop):
+    """One line over 2,147,483,647 paise. SQLite never overflows: CI's Postgres run is the one
+    that catches a missing CAST."""
+    body = {"name": "Industrial mixer", "pack_size": "1 piece", "rate": "999999"}
+    assert shop.post("/api/catalog", json=body).status_code == 200
+    assert order(shop, (products(shop)["Industrial mixer"]["id"], 9999)).status_code == 200
+    conn = scoped(shop)
+    value = orders.totals(conn, "2026-01-01", "2027-12-31")["value_paise"]
+    conn.close()
+    assert value == 99_999_900 * 9999 and isinstance(value, int)

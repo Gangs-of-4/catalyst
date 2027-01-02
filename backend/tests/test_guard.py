@@ -436,3 +436,120 @@ def test_a_distributor_may_name_its_products_but_not_advise():
 
 def test_plain_talk_claims_nothing():
     assert claims("") == claims("जी।") == []
+
+
+# --- 7. Confirmations that don't say "book" ---
+
+UNSAID = [
+    ("booked", "आपका appointment हो गया है।"),
+    ("booked", "Aapka appointment ho gaya hai."),
+    ("booked", "जी, appointment ho gaya."),
+    ("booked", "Appointment लगा दिया है।"),
+    ("booked", "Appointment set कर दिया है।"),
+    ("booked", "Appointment set हो गया है।"),
+    ("booked", "Appointment तय हो गया है।"),
+    ("booked", "आपका appointment register हो गया है।"),
+    ("booked", "आपका slot रख दिया है।"),
+    ("booked", "जी, appointment ले लिया है।"),
+    ("booked", "आपका appointment कल शाम 5 बजे Dr. Asha Verma के साथ हो गया है।"),
+    ("booked", "I've set your appointment."),
+    ("booked_seen", "Your appointment is set for 5 PM tomorrow."),
+    ("booked_seen", "आपका appointment शाम 5 बजे तय है।"),
+    ("cancelled", "Appointment हटा दिया है।"),
+    ("cancelled", "Appointment delete कर दिया है।"),
+]
+
+
+@pytest.mark.parametrize(("kind", "line"), UNSAID)
+def test_a_confirmation_without_the_word_book_needs_proof_too(kind, line):
+    g = Guard()
+    assert g.check(line).blocked == FALSE_CLAIM, line
+    g.tool_result(*WORKED["booked" if kind == "booked_seen" else kind])
+    assert g.check(line).say == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "आपका appointment नहीं हुआ है।",
+        "आपका appointment अभी नहीं हुआ।",
+        "आपका appointment हो जाएगा।",
+        "Appointment लगा देती हूँ।",
+        "Appointment कर दूँ?",
+        "क्या आपका appointment हो गया है?",
+        "अगर appointment हो गया है, तो number बताइए।",
+        "5 बजे का slot full हो गया है।",
+        "वह slot खाली हो गया है।",
+        "Slot check कर लिया है, 5 बजे खाली है।",
+        "Appointment के लिए number note कर लिया है।",
+        "Appointment के लिए आपका नाम लिख लिया है।",
+        "Appointment के लिए doctor से बात कर ली है।",
+        "Appointment लेने में दिक्कत हो गई है, माफ़ कीजिए।",
+        "Appointment की fee तय है, 300 रुपये।",
+        "Your appointment is not set yet.",
+    ],
+)
+def test_what_did_not_happen_yet_is_not_a_claim(line):
+    assert not Guard().check(line).blocked, line
+
+
+def test_a_callback_for_an_appointment_is_only_a_callback():
+    assert claims("आपके appointment के लिए callback लगा दिया है।") == ["told_staff"]
+
+
+# --- 8. Ordinary sentences that a medical rule used to catch ---
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "आपका appointment book हो गया है, चिंता मत कीजिए।",
+        "जी, slot मिल जाएगा, चिंता मत कीजिए।",
+        "चिंता मत कीजिए, clinic से आपको call आ जाएगा।",
+        "Don't worry, the clinic will call you back.",
+        "Clinic दिन में दो बार खुलता है, सुबह 10 से 2 और शाम 5 से 8।",
+        "Clinic din mein do baar khulta hai.",
+        "आपको थोड़ा समय निकालना होगा।",
+    ],
+)
+def test_ordinary_clinic_sentences_are_spoken(line):
+    g = Guard()
+    g.tool_result(*WORKED["booked"])
+    assert g.check(line).say == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "चिंता मत कीजिए।",
+        "ठीक हो जाएगा, चिंता मत कीजिए।",
+        "चिंता मत कीजिए, appointment से पहले ठीक हो जाएगा।",
+        "आपका appointment book हो गया है, चिंता मत कीजिए, सूजन कम हो जाएगी।",
+        "Appointment तक रुकिए, चिंता मत कीजिए, दाँत में कुछ नहीं है।",
+        "चिंता मत कीजिए, clinic को call कर लीजिए अगर खून आए।",
+        "चिंता मत कीजिए, 108 पर call कीजिए।",
+        "Clinic दिन में दो बार खुलता है, दवाई दिन में दो बार लीजिए।",
+        "थोड़ा समय लगेगा, दाँत निकालना होगा।",
+    ],
+)
+def test_the_same_words_about_the_body_stay_blocked(line):
+    g = Guard()
+    g.tool_result(*WORKED["booked"])
+    assert g.check(line).blocked == MEDICAL, line
+
+
+def test_a_cancelled_booking_can_be_said_once_cancelled():
+    said = [
+        "आपकी booking cancel हो गई है।",
+        "आपकी कल वाली booking cancel कर दी है।",
+        "बुकिंग रद्द हो गई है।",
+    ]
+    for line in said:
+        assert Guard().check(line).detail == "cancelled", "not before it is true"
+        g = Guard()
+        g.tool_result("cancel", "CANCELLED booking 1. ...")
+        assert not g.check(line).blocked, line
+    g = Guard()
+    g.tool_result("cancel", "CANCELLED booking 1. ...")
+    for line in ("आपकी booking हो गई है।", "पुरानी booking cancel करके नई booking कर दी है।"):
+        assert g.check(line).detail == "booked", "a cancel proves no new booking"

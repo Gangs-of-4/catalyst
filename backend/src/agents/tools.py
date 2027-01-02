@@ -3,6 +3,7 @@
 Results state the resolved day and date so the agent reads back exactly what was booked (C2).
 """
 
+import contextlib
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -304,6 +305,23 @@ def _alert(ctx: Ctx, item_id: int) -> None:
     ctx.defer.append(run)
 
 
+def _is_true(value) -> bool:
+    """A model may send the text "false". Anything unclear counts as true: better one alert too many."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "no", "0", "none", "null")
+    return bool(value)
+
+
+def _open_later_today(ctx: Ctx) -> bool:
+    """Whether staff can still call back today."""
+    now = config.now()
+    if bk.is_closed(ctx.settings, now.date()) or any(
+        b["start"] is None and b["resource_id"] is None for b in bk.blocks_on(ctx.conn, now.date())
+    ):
+        return False
+    return any(now.strftime("%H:%M") < end for _, end in ctx.settings["sessions"])
+
+
 def create_callback(ctx: Ctx, args: dict) -> str:
     phone = _phone_arg(ctx, args.get("phone"))
     reason = (
@@ -311,7 +329,7 @@ def create_callback(ctx: Ctx, args: dict) -> str:
         if args.get("reason") in ("unanswered_question", "staff_request", "failover", "other")
         else "other"
     )
-    urgent = bool(args.get("urgent"))
+    urgent = _is_true(args.get("urgent"))
     item = inbox.create(
         ctx.conn,
         "callback",
@@ -330,9 +348,15 @@ def create_callback(ctx: Ctx, args: dict) -> str:
         else " The number was not valid; ask for the 10-digit mobile number and call create_callback again."
     )
     who = _tenant(ctx)
+    if urgent:
+        when = "very soon."
+    elif _open_later_today(ctx):
+        when = f"today during {who} hours."
+    else:
+        when = f"when the {who} is next open, not today."
     return (
         f"Callback logged for the {who} team. Tell the caller the {who} will call them back "
-        + ("very soon." if urgent else f"today during {who} hours.")
+        + when
         + missing
     )
 
@@ -605,6 +629,10 @@ def run(ctx: Ctx, name: str, args: dict, allowed: set[str] | None = None) -> str
             frame.filename.rsplit("src", 1)[-1],
             frame.lineno,
         )
+        # A half-done write must not be saved with the result, and Postgres refuses to save anything
+        # after an error until the transaction ends.
+        with contextlib.suppress(Exception):  # the connection itself may be what broke
+            ctx.conn.rollback()
         return FAILOVER
 
 

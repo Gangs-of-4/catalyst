@@ -351,7 +351,9 @@ The doctor writes in free text (Hinglish/English). An LLM extracts the intent in
 
 Rules:
 - Only numbers in `whatsapp_senders` for the tenant are accepted. Others get no action, and the attempt is logged by ID only.
-- **Every write is previewed.** It applies only after "Haan" (also accepted: "haan", "ha", "yes", "ok"), then the system replies "Ho gaya — live hai." On "Nahi" or no reply within the expiry window, nothing changes. The expiry window is a config value (proposed default 30 min).
+- **Every write is previewed.** It applies only after "Haan" (also accepted: "ha", "yes", "ok", "theek hai", "haan ji", "haan kar do", 👍), then the system replies "Ho gaya — live hai." On "Nahi" or no reply within the expiry window, nothing changes. The expiry window is a config value (proposed default 30 min).
+- **"Haan" answers only the preview just shown** (2027-01-02). Any other message drops the waiting preview, so a later "Haan" gets "Abhi koi badlav pending nahi hai". An answer with anything else in it ("haan, par 5 baje") is not a yes.
+- **A schedule message must have one meaning** (2027-01-02): one day, one time, and a known doctor if one is mentioned. Leave after a time ("aaj 5 baje ke baad chhutti") closes early at that time. Anything unclear (part of a day, several days, a past day, "chhutti nahi hai", an unknown doctor or a surname two share) gets "Samajh nahi aaya" and is not passed to the LLM parser. A second late start or early close for the same doctor and day replaces the first.
 - If a write affects existing bookings, the preview says how many and what happens to them.
 - If the intent is `unknown` or confidence is below a configured threshold, the reply is "Samajh nahi aaya — hamari team aaj hi dekh legi." An ops task is created, and our team handles it manually the same day (C8).
 - Each vertical enables commands in `vertical.yaml` (`whatsapp.commands`).
