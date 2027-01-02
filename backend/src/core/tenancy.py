@@ -204,7 +204,8 @@ def save_settings(conn: db.Conn, s: dict) -> None:
 
 def update_owner_whatsapp(conn: db.Conn, tid: str, new_whatsapp: str) -> str:
     """Update primary owner WhatsApp. The old number leaves the settings list too, or that phone
-    would keep getting alerts and giving commands. Raises db.Conflict if taken by another business."""
+    would keep getting alerts and giving commands. Raises db.Conflict if taken by another business.
+    """
     norm = ph.normalize(new_whatsapp)
     if not norm:
         raise ValueError(f"'{new_whatsapp}' is not a 10-digit Indian mobile number.")

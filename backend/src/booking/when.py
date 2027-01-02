@@ -184,9 +184,7 @@ def parse_date(text: str | None, today: date) -> date | None:
         for name in names:
             m = re.search(
                 r"(\d{1,2})(?:st|nd|rd|th)?\s*" + _L + re.escape(name) + _R + _YEAR, t
-            ) or re.search(
-                _L + re.escape(name) + _R + r"\s*(\d{1,2})(?:st|nd|rd|th)?\b" + _YEAR, t
-            )
+            ) or re.search(_L + re.escape(name) + _R + r"\s*(\d{1,2})(?:st|nd|rd|th)?\b" + _YEAR, t)
             if m:
                 return _dm(int(m[1]), i + 1, m[2], today)
     for i, names in enumerate(WEEKDAYS):

@@ -243,7 +243,9 @@ def save_settings(raw: dict = Body(...), conn: db.Conn = Depends(get_user_conn))
                 "VALIDATION",
                 f"{cs.doctor_name(s, gone)} has {n} upcoming booking(s). Move or cancel them before removing the doctor.",
             )
-    if s["slot_min"] != body.slot_min:  # bookings made until now keep the length they were made with
+    if (
+        s["slot_min"] != body.slot_min
+    ):  # bookings made until now keep the length they were made with
         s["slot_changes"] = [*s.get("slot_changes", []), [db.stamp(), s["slot_min"]]]
     s.update(body.model_dump(exclude={"doctors"}))
     s["doctors"] = doctors
