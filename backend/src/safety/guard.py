@@ -77,6 +77,26 @@ _CALLBACK = r"(callback|call\s*back|कॉलबैक|कॉल\s*बैक|req
 _TELL = rf"(alert|अलर्ट|inform|इन्फॉर्म|सूचित|notify|escalate|{_CALLBACK})"
 _GAP = r"[^।?!\n]{0,40}?"
 _I = r"(i have|i've|we have|we've) (just )?(already )?"
+_TOOK = (
+    r"(लगा|रख|ले|लिख|बना|डाल|laga|rakh|le|likh|bana|daal|dal)\s*(दिया|दी|लिया|ली|diya|di|liya|li)"
+)
+_REMOVED = (
+    r"((हटा|hata)\s*(दिया|दी|diya|di)|(हट|hat)\s*(गया|गई|gaya|gayi)|"
+    rf"(delete|remove|डिलीट|रिमूव)\s*{_DONE})"
+)
+# Between "appointment" and "हो गया", these make it about something else: "slot full हो गया",
+# "appointment के लिए callback लगा दिया", "appointment के लिए number note कर लिया".
+_ELSE = (
+    rf"({_CANCEL}|{_MOVE}|{_TELL}|change|बदल|badal|delete|remove|डिलीट|रिमूव|हटा|hata|"
+    r"full|फुल|खत्म|ख़त्म|khatam|खाली|ख़ाली|khali|free|फ्री|available|बंद|band|miss|मिस|"
+    r"check|चेक|पूरा|पूरी|start|शुरू|शुरु|देर|der|late|लेट|दिक्कत|dikkat|problem|गलती|galti|error|"
+    r"fees?|फीस|charges?|payment|पेमेंट|बात|baat|number|नंबर|नम्बर|details?|नहीं|नही|nahi|nahin|not|"
+    r"(नाम|naam|name)(?=\s+([^\s]+\s+){0,2}(note|नोट|लिख|likh)))"
+)
+# "आपकी booking cancel हो गई है" is about a cancel, not a new booking.
+_NOT_A_CANCEL = rf"(?!(?<=booking)\s+([^\s,]+\s+){{0,3}}?{_CANCEL}\s+{_DONE})"
+_NOT_A_CANCEL += rf"(?!(?<=बुकिंग)\s+([^\s,]+\s+){{0,3}}?{_CANCEL}\s+{_DONE})"
+_ONLY = rf"((?!{_B}{_ELSE}{_E})[^।?!\n]){{0,80}}?"
 
 
 def _c(*patterns: str) -> list[re.Pattern]:
@@ -90,6 +110,7 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
         _c(
             _CANCEL + _E + _GAP + _B + _DONE,
             _CANCEL + _HAPPENED,
+            _APPT + _E + _GAP + _B + _REMOVED,
             r"(has been|is now|is) cancell?ed",
             _I + r"cancell?ed",
         ),
@@ -137,7 +158,7 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
     (
         "booked",
         _c(
-            _BOOK + _E + _GAP + _B + _DONE,
+            _BOOK + _E + _NOT_A_CANCEL + _GAP + _B + _DONE,
             _BOOK + _HAPPENED,
             rf"({_APPT}|time|टाइम|समय)" + _E + _GAP + _B + r"(दे|de)\s*(दिया|दी|diya|di)",
             _APPT + _E + _GAP + _B + r"(लग|lag)\s*(गया|गई|gaya|gayi)",
@@ -145,6 +166,10 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
             r"all set",
             _APPT + r"('s|" + _E + _GAP + r"has) been (booked|confirmed|scheduled)",
             _I + r"(booked|confirmed|scheduled)",
+            # Without "book": "appointment हो गया है", "slot रख दिया है".
+            _APPT + _E + _ONLY + _B + rf"({_DONE}|{_TOOK})",
+            _APPT + _E + _GAP + _B + r"has been (set|fixed|made)",
+            _I + r"(set|fixed|made|reserved) (up )?((an|the|your) )?" + _APPT,
         ),
     ),
     (  # A state, not an act: also true of a booking that was already there.
@@ -155,6 +180,8 @@ _CLAIMS: list[tuple[str, list[re.Pattern]]] = [
             + _GAP
             + _B
             + r"(book|booked|बुक|confirm|confirmed|कन्फर्म|पक्का|पक्की|pakka|pakki)\s*(है|हैं|hai|hain)",
+            _APPT + _E + _ONLY + _B + r"(set|सेट|तय|tay|fix|fixed|फिक्स)\s*(है|hai)",
+            _APPT + r" is (now )?(all )?(set|fixed)",
             r"(you are|you're|is|are) (all )?(booked|confirmed|scheduled)",
             r"(you are|you're) already (booked|confirmed|scheduled)",
             r"already (booked|confirmed|scheduled) for you",

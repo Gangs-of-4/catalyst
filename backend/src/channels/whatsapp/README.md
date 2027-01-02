@@ -6,4 +6,4 @@
 
 **Contracts used.** `contracts.md` §4 (command format), §5 (alert/summary formats)
 
-**Must not.** Apply any write without an explicit "Haan" (ADR-0017, ADR-0034); accept commands from a number no business owns or lists; guess a product name; send promotional messages.
+**Must not.** Apply any write without an explicit "Haan" (ADR-0017, ADR-0034); guess what an unclear schedule message means; let "Haan" confirm an older preview; accept commands from a number no business owns or lists; guess a product name; send promotional messages.

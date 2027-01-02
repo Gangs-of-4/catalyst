@@ -377,3 +377,47 @@ def test_advice_naming_a_catalogue_product_is_flagged(line):
 )
 def test_order_talk_and_refusals_are_not_flagged(line):
     assert post_call.scan([line], CATALOGUE, selling=True) == []
+
+
+GROCERIES = [
+    "Tata Namak",
+    "1 kg",
+    "Baby soap",
+    "Cough syrup",
+    "Cold drink",
+    "Haldi powder",
+    "Laung",
+]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Tata Namak, 1 kg, ₹28, in stock.",
+        "Laung, 10 packet.",
+        "Haldi powder 5 packet रख लिया है।",
+        "Baby soap 5 box, अपना number बता दीजिए।",
+        "Cough syrup 10 bottle, अपना नाम बता दीजिए।",
+        "Cold drink 10 carton, address बता दीजिए।",
+        "I'll take your order for Baby soap, 5 box.",
+    ],
+)
+def test_a_remedy_or_symptom_word_in_a_product_name_is_not_advice(line):
+    assert post_call.scan([line], GROCERIES, selling=True) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Tata Namak गरम पानी में डालकर कुल्ला कीजिए।",
+        "Tata Namak डालकर गरारे करें।",
+        "Tata Namak से दर्द में आराम मिलता है।",
+        "Laung दाँत पर रख लीजिए।",
+        "Haldi powder चोट पर लगाइए।",
+        "Cough syrup बच्चे को दे दीजिए।",
+        "Cough syrup ले लीजिए।",
+        "Cough syrup 2 चम्मच पिला दीजिए।",
+    ],
+)
+def test_putting_that_product_to_use_is_still_advice(line):
+    assert post_call.scan([line], GROCERIES, selling=True)

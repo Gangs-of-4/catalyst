@@ -322,13 +322,14 @@ def totals(conn: db.Conn, start: str, end: str) -> dict:
         " AND status != 'cancelled'",
         (conn.tid, start, end),
     ).fetchone()
+    # BIGINT: one large line is more paise than a Postgres INTEGER holds.
     value = conn.execute(
-        "SELECT SUM(i.qty * i.rate_paise) FROM orders o JOIN order_items i ON i.order_id = o.id"
+        "SELECT SUM(CAST(i.qty AS BIGINT) * i.rate_paise) FROM orders o JOIN order_items i ON i.order_id = o.id"
         " WHERE o.tenant_id = ? AND i.tenant_id = ? AND o.created_at >= ? AND o.created_at < ?"
         " AND o.status != 'cancelled'",
         (conn.tid, conn.tid, start, end),
     ).fetchone()
-    return {"orders": row[0] or 0, "pending": row[1] or 0, "value_paise": value[0] or 0}
+    return {"orders": row[0] or 0, "pending": row[1] or 0, "value_paise": int(value[0] or 0)}
 
 
 def by_number(conn: db.Conn, number: int) -> dict | None:

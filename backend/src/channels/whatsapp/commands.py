@@ -14,7 +14,14 @@ from pydantic import BaseModel, ValidationError, field_validator
 from ... import inbox
 from ...agents import instructions
 from ...booking import service as bk
-from ...booking.when import parse_date, parse_time, short_date, spoken_time
+from ...booking.when import (
+    NUMBER_WORDS,
+    parse_date,
+    parse_part_of_day,
+    parse_time,
+    short_date,
+    spoken_time,
+)
 from ...core import config, db, tenancy
 from ...core import phone as ph
 from ...core import settings as cs
@@ -79,18 +86,7 @@ def _words(t: str, *options: str) -> bool:
     return any(re.search(r"(?<![\wऀ-ॿ])" + re.escape(o) + r"(?![\wऀ-ॿ])", t) for o in options)
 
 
-LEAVE = (
-    "chhutti",
-    "chutti",
-    "chuti",
-    "chhuti",
-    "leave",
-    "holiday",
-    "off",
-    "band",
-    "absent",
-    "छुट्टी",
-    "बंद",
+NOT_COMING = (
     "nahi aayenge",
     "nahi aayengi",
     "nahi aaungi",
@@ -104,39 +100,76 @@ LEAVE = (
     "nahi aa paungi",
     "nahi aa paunga",
 )
-QUERY = ("appointments", "appointment", "schedule", "bookings", "booking", "patients", "list")
-CONFIRM = (
-    "haan",
-    "ha",
-    "haa",
-    "han",
-    "yes",
-    "y",
-    "ok",
-    "okay",
-    "theek",
-    "theek hai",
-    "sahi",
-    "sahi hai",
-    "हाँ",
-    "हां",
-    "confirm",
+LEAVE = (
+    "chhutti",
+    "chutti",
+    "chuti",
+    "chhuti",
+    "leave",
+    "holiday",
+    "off",
+    "band",
+    "absent",
+    "छुट्टी",
+    "बंद",
+    *NOT_COMING,
 )
-REJECT = ("nahi", "nahin", "na", "no", "n", "mat", "cancel", "नहीं")
+FROM = ("se", "from", "after", "baad", "से", "बाद")
+TILL = ("tak", "till", "until", "upto", "तक")
+BEFORE = ("pehle", "before", "पहले")
+# Words a schedule command can't hold: a "no" or an undo ("kal chhutti nahi hai"), a question, weeks.
+UNCLEAR = (
+    *("nahi", "nahin", "no", "not", "mat", "नहीं", "मत"),
+    *("cancel", "cancelled", "hata", "hatao", "hatana", "remove", "delete", "radd", "रद्द"),
+    *("receptionist", "staff", "nurse"),
+    *("kya", "क्या", "hafte", "hafta", "week", "mahine", "month", "हफ्ते"),
+)
+THEY = ("nahi aayega", "nahi aayegi", "nahi aayenge", "nahi aayengi")
+THEY += ("nahin aayenge", "nahin aayengi", "not coming", "absent")
+US = ("hum", "ham", "clinic")
+QUERY = ("appointments", "appointment", "schedule", "bookings", "booking", "patients", "list")
+CONFIRM = {"haan", "ha", "haa", "han", "yes", "y", "ok", "okay", "theek", "sahi", "confirm"}
+CONFIRM |= {"हाँ", "हां", "ठीक", "सही"}
+REJECT = {"nahi", "nahin", "na", "no", "n", "mat", "cancel", "नहीं"}
+FILLER = {"ji", "hai", "kar", "do", "karo", "please", "जी", "है", "कर", "दो", "करो"}
 
 
-def _doctor_in(s: dict, t: str) -> dict | None:
-    """A doctor named in the text: 'Dr Asha', 'Asha ji', 'Verma madam', 'Doctor B'."""
-    m = re.search(r"\b(?:dr\.?|doctor)\s+([a-z]+)", t)
-    if m:
-        doc = cs.match_doctor(s, m[0])
-        if doc:
-            return doc
+def _answer(text: str) -> str:
+    """ "yes" or "no" when that is all the message says ("haan ji, kar do", "👍"), else ""."""
+    said = set(re.findall(r"[\wऀ-ॿ']+", text.lower().replace("👍", " haan ")))
+    for answer, words in (("yes", CONFIRM), ("no", REJECT)):
+        if said & words and said <= words | FILLER:
+            return answer
+    return ""
+
+
+PHONE = re.compile(r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}")
+
+
+def _doctors_in(s: dict, t: str) -> list[dict]:
+    """The doctor named in the text: 'Dr Asha', 'Asha ji', 'Verma madam', 'Doctor B'. More than one
+    when two are named, or a surname two of them share."""
+    said = []
     for d in s["doctors"]:
-        for part in d["name"].lower().replace("dr.", "").split():
-            if len(part) > 2 and _words(t, part):
-                return d
-    return None
+        parts = d["name"].lower().replace("dr.", "").split()
+        said.append((d, {p for p in parts if len(p) > 2 and _words(t, p)}))
+    every = set().union(*(parts for _, parts in said))
+    if every:
+        whole = [d for d, parts in said if parts == every]  # "Neha Sharma", not every Sharma
+        return whole if len(whole) == 1 else [d for d, parts in said if parts]
+    m = re.search(r"\b(?:dr\.?|doctor)\s+([a-z]+)", t)
+    doc = cs.match_doctor(s, m[0]) if m else None
+    return [doc] if doc else []
+
+
+def _which_doctor(s: dict, t: str) -> tuple[bool, str | None]:
+    """(clear, doctor id). Not clear when a doctor is meant but fits nobody here, or more than one:
+    that must not become the whole clinic. (True, None) when no doctor is mentioned."""
+    found = _doctors_in(s, t)
+    titles = len(re.findall(r"(?<![\wऀ-ॿ])(?:dr|doctor|डॉ|डॉक्टर)(?![\wऀ-ॿ])", t))
+    if len(found) == 1 and titles <= 1:
+        return True, found[0]["id"]
+    return not found and not titles, None
 
 
 def parse_rules(text: str, s: dict, today: date) -> Command | None:
@@ -148,7 +181,7 @@ def parse_rules(text: str, s: dict, today: date) -> Command | None:
     if _words(t, "callback", "callbacks", "call back", "pending"):
         return Command(intent="callbacks")
 
-    phone_m = re.search(r"(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}", t)
+    phone_m = PHONE.search(t)
     if re.search(r"walk[\s-]?in", t):
         if not phone_m:
             return None
@@ -161,8 +194,8 @@ def parse_rules(text: str, s: dict, today: date) -> Command | None:
         rest = t[phone_m.end() :]
         d = parse_date(rest, today) or today
         tm = parse_time(re.sub(r"\b(?:dr\.?|doctor)\s+[a-z]+", " ", rest))
-        doc = _doctor_in(s, rest)
-        if not name or not tm:
+        clear, doctor_id = _which_doctor(s, rest)
+        if not name or not tm or not clear or d < today:
             return None
         return Command(
             intent="walk_in",
@@ -170,13 +203,17 @@ def parse_rules(text: str, s: dict, today: date) -> Command | None:
             phone=ph.normalize(phone_m[0]),
             date=d.isoformat(),
             time=tm,
-            doctor_id=doc["id"] if doc else None,
+            doctor_id=doctor_id,
         )
 
     fee_m = re.search(
-        r"(.*?)\b(?:fee|fees|fees?\s+ab|charge)\b\s*(?:ab|ko|=|:|kar\s+do|is)?\s*(?:₹|rs\.?|rupees?)?\s*(\d{2,6})",
-        t,
+        r"(.*?)\b(?:fee|fees|fees?\s+ab|charge)\b\s*(?:ab|ko|=|:|kar\s+do|is)?\s*(?:₹|rs\.?|rupees?)?\s*(\d{2,6})(.*)",
+        re.sub(r"(?<=\d),(?=\d)", "", t),  # "1,500"
     )
+    # "fee 300 se 400 kar do": the second number is the new fee. Two numbers any other way: not clear.
+    raised = fee_m and re.match(r"\s*(?:se|to|से)\b[^\d]*?(\d{2,6})\b(?!.*\d)", fee_m[3])
+    if fee_m and not raised and re.search(r"\d", fee_m[3]):
+        return None
     if fee_m:
         wanted = fee_m[1].strip() or "consultation"
         svc = next(
@@ -197,38 +234,101 @@ def parse_rules(text: str, s: dict, today: date) -> Command | None:
         )
         if not svc:
             return None
-        return Command(intent="set_fee", service=svc["name"], fee=int(fee_m[2]))
+        return Command(
+            intent="set_fee", service=svc["name"], fee=int((raised or fee_m)[1 if raised else 2])
+        )
 
-    d = parse_date(t, today)
-    doc = _doctor_in(s, t)
     if _words(t, *QUERY) and not _words(t, *LEAVE):
-        return Command(intent="query_day", date=(d or today).isoformat())
+        return Command(intent="query_day", date=(parse_date(t, today) or today).isoformat())
+    return None if phone_m else _parse_schedule(t, s, today)
+
+
+_DAY_MONTH = re.compile(
+    r"\b\d{1,2}[/-]\d{1,2}\b"
+    r"|\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+)
+
+
+_DAY_COUNT = re.compile(
+    r"(?:\d|\b(?:"
+    + "|".join(w for w in NUMBER_WORDS if w.isascii())
+    + r"))\s*(?:din|days?|दिन)(?!\w)"
+)
+_CLOCK = re.compile(r"baje|bje|बजे|o'clock|\d\s*[:.]\s*\d|\d\s*[ap]\.?m")
+
+
+def _parse_schedule(t: str, s: dict, today: date) -> Command | None:
+    """Leave, a late start or an early close, for one day. None unless it can mean only one thing:
+    a wrong guess here closes the clinic at the wrong time."""
+    clear, doctor_id = _which_doctor(s, t)
+    if not clear or (not doctor_id and _words(t, *THEY) and not _words(t, *US)):
+        return None
+    rest = t
+    for phrase in NOT_COMING:
+        rest = rest.replace(phrase, " ")
+    if _words(rest, *UNCLEAR):
+        return None
+    d = parse_date(t, today)
+    days = {parse_date(w, today) for w in t.split()} - {None}
+    if len(days) > 1 or len(_DAY_MONTH.findall(t)) > 1 or (d and d < today):
+        return None
 
     t_no_doc = re.sub(r"\b(?:dr\.?|doctor)\s+[a-z]+", " ", t)
     # Strip "28/10" and "28 oct" so the date's number isn't read as the hour.
-    no_dates = re.sub(
-        r"\b\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b",
-        " ",
-        t_no_doc,
-    )
+    no_dates = _DAY_MONTH.sub(" ", t_no_doc)
+    no_dates = re.sub(r"\b(?:kar|de)\s+do\b", " ", no_dates)  # "kar do" is not 2
+    numbers = re.findall(r"\d+(?:[:.]\d+)?", no_dates)
+    numbers += [w for w in no_dates.split() if w in NUMBER_WORDS]
     tm = parse_time(no_dates) if re.search(r"\d|baje|बजे", no_dates) else None
-    if tm and _words(t, "se", "from", "after", "baad", "से"):
+    away, before = _words(t, *LEAVE), _words(t, *BEFORE)
+    start, end = _words(t, *FROM), _words(t, *TILL)
+    if len(numbers) > 1 or _DAY_COUNT.search(t):  # "2 baje se 4 baje tak", "3 din"
+        return None
+    if away and (_from_a_day(t, today) or (numbers and not _CLOCK.search(no_dates))):
+        return None  # "kal se chhutti", "5 se 8 nov chhutti": several days
+    if tm and start != end:
+        if before and not _words(t, *NOT_COMING):
+            return None
+        if end and (away or before):  # "5 baje tak band": closed until 5, or open until 5?
+            return None
+        # "5 baje ke baad chhutti" ends the day at 5; "5 baje ke baad aaungi" starts it.
+        closes = end or (away and not before)
         return Command(
-            intent="late_start",
+            intent="early_close" if closes else "late_start",
             date=(d or today).isoformat(),
-            time=tm,
-            doctor_id=doc["id"] if doc else None,
+            time=_closing_time(s, tm, t) if closes else tm,
+            doctor_id=doctor_id,
         )
-    if tm and _words(t, "tak", "till", "until", "upto", "तक"):
-        return Command(
-            intent="early_close",
-            date=(d or today).isoformat(),
-            time=tm,
-            doctor_id=doc["id"] if doc else None,
-        )
-    if _words(t, *LEAVE) and d:
-        return Command(intent="block_day", date=d.isoformat(), doctor_id=doc["id"] if doc else None)
-    return None
+    if not away or not d or numbers or end or parse_part_of_day(no_dates):
+        return None  # "kal shaam chhutti": only a whole day can be closed
+    return Command(intent="block_day", date=d.isoformat(), doctor_id=doctor_id)
+
+
+def _closing_time(s: dict, tm: str, t: str) -> str:
+    """ "8 baje tak" is 8 in the evening when the clinic isn't open yet at 8 in the morning."""
+    morning = _words(t, "subah", "morning", "सुबह") or re.search(r"\d\s*am\b", t)
+    opens = min((start for start, _ in s["sessions"]), default="00:00")
+    if "08:00" <= tm < "12:00" and tm <= opens and not morning:
+        return f"{int(tm[:2]) + 12}{tm[2:]}"
+    return tm
+
+
+def _from_a_day(t: str, today: date) -> bool:
+    """ "kal se chhutti", "28 oct se": leave with no last day."""
+    words = t.split()
+    return any(
+        (w in ("se", "से") and parse_date(" ".join(words[max(i - 2, 0) : i]), today))
+        or (w == "from" and parse_date(" ".join(words[i + 1 : i + 3]), today))
+        for i, w in enumerate(words)
+    )
+
+
+def _about_schedule(text: str) -> bool:
+    """A leave or timing message. If the rules can't read it, the LLM isn't asked: its answer holds
+    one day and one time too, so it could only guess."""
+    t = " ".join(text.lower().split())
+    timed = re.search(r"\d|baje|बजे", t) and _words(t, *FROM, *TILL, *BEFORE)
+    return bool(_words(t, *LEAVE) or timed) and not PHONE.search(t)
 
 
 def parse_llm(text: str, s: dict, today: date) -> Command | None:
@@ -262,14 +362,22 @@ def parse_llm(text: str, s: dict, today: date) -> Command | None:
         and not cmd.date
     ):
         return None
+    if cmd.intent in ("block_day", "late_start", "early_close", "walk_in"):
+        clear, doctor_id = _which_doctor(s, " ".join(text.lower().split()))
+        if date.fromisoformat(cmd.date) < today or (doctor_id and cmd.doctor_id != doctor_id):
+            return None
+        if not clear and not cmd.doctor_id:  # "doctor sahab": the LLM may know who, or say nobody
+            return None
     if cmd.intent in ("late_start", "early_close", "walk_in") and not cmd.time:
         return None
     if cmd.intent == "set_fee" and (
         not cmd.fee or not any(x["name"] == cmd.service for x in s["services"])
     ):
         return None
-    if cmd.intent == "walk_in" and not (cmd.name and ph.normalize(cmd.phone)):
-        return None
+    if cmd.intent == "walk_in":
+        cmd.phone = ph.normalize(cmd.phone)
+        if not (cmd.name and cmd.phone):
+            return None
     return cmd
 
 
@@ -361,7 +469,17 @@ def apply(conn: db.Conn, s: dict, cmd: Command) -> str:
     start, end = _block_range(cmd)
     affected = bk.affected_bookings(conn, s, d, cmd.doctor_id, start, end)
     kind = {"block_day": "holiday" if not cmd.doctor_id else "leave"}.get(cmd.intent, cmd.intent)
+    # "kal 11 baje se" after "kal 12 baje se" is a correction: the new time replaces the old one.
+    replaced = [
+        b["id"]
+        for b in bk.blocks_on(conn, d)
+        if b["kind"] == kind
+        and b["resource_id"] == cmd.doctor_id
+        and kind in ("late_start", "early_close")
+    ]
     bk.add_block(conn, d, kind, "whatsapp", cmd.doctor_id, start, end)
+    for block_id in replaced:
+        bk.remove_block(conn, block_id)
     for b in affected:
         inbox.create(
             conn,
@@ -440,16 +558,20 @@ def take_pending(conn: db.Conn, s: dict, sender: str) -> Command | None:
     row = conn.execute(
         "SELECT * FROM pending_actions WHERE tenant_id = ? AND sender = ?", (conn.tid, sender)
     ).fetchone()
-    with conn:
-        conn.execute(
-            "DELETE FROM pending_actions WHERE tenant_id = ? AND sender = ?", (conn.tid, sender)
-        )
+    drop_pending(conn, sender)
     if not row:
         return None
     age = config.now() - datetime.fromisoformat(row["created_at"])
     if age > timedelta(minutes=int(s.get("preview_expiry_min", 30))):
         return None
     return Command.model_validate_json(row["action"])
+
+
+def drop_pending(conn: db.Conn, sender: str) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM pending_actions WHERE tenant_id = ? AND sender = ?", (conn.tid, sender)
+        )
 
 
 def has_pending(conn: db.Conn, sender: str) -> bool:
@@ -507,7 +629,8 @@ def _parse(conn: db.Conn, s: dict, text: str, today: date, selling: bool) -> Com
         if _words(t, "callback", "callbacks", "call back", "pending"):
             return Command(intent="callbacks")
         return order_commands.parse(conn, text, Command)
-    return parse_rules(text, s, today) or parse_llm(text, s, today)
+    cmd = parse_rules(text, s, today)
+    return cmd if cmd or _about_schedule(text) else parse_llm(text, s, today)
 
 
 def handle(conn: db.Conn, sender: str, text: str) -> tuple[str, bool]:
@@ -518,12 +641,12 @@ def handle(conn: db.Conn, sender: str, text: str) -> tuple[str, bool]:
     template = tenancy.get(conn, conn.tid)["template"]
     selling = "orders" in loader.modules(template)
     enabled = loader.whatsapp_commands(template) | {"help"}
-    t = " ".join(text.lower().strip(" .!?।").split())
-    if has_pending(conn, sender) and (t in CONFIRM or t in REJECT):
+    answer = _answer(text)
+    if answer and has_pending(conn, sender):
         cmd = take_pending(conn, s, sender)
         if cmd is None:
             return "Woh preview purana ho gaya. Command dobara bhejein.", False
-        if t in REJECT:
+        if answer == "no":
             return "Theek hai, kuch nahi badla.", False
         if cmd.intent not in enabled:  # switched off since the preview
             return NOT_ENABLED, False
@@ -536,9 +659,11 @@ def handle(conn: db.Conn, sender: str, text: str) -> tuple[str, bool]:
                 return str(e), False
             return "Ho gaya — agent ab yeh maanega.", True
         return apply(conn, s, cmd), cmd.intent != "walk_in"
-    if t in CONFIRM or t in REJECT:
+    if answer:
         return "Abhi koi badlav pending nahi hai. 'help' bhejein.", False
 
+    # "Haan" answers only the preview just shown, never an older one.
+    drop_pending(conn, sender)
     cmd = _parse(conn, s, text, today, selling)
     if isinstance(cmd, str):
         return cmd, False
