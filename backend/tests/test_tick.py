@@ -13,8 +13,7 @@ SECRET = "t" * 40
 
 @pytest.fixture
 def client(isolated, monkeypatch):
-    for name in ("TICK_SECRET", "TICK_DAY_S", "TICK_NIGHT_S"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TICK_SECRET", raising=False)
     with TestClient(app) as c:
         yield c
 
