@@ -116,3 +116,52 @@ def test_part_of_day_without_an_hour(text, name):
 @pytest.mark.parametrize("text", [None, "", "kal", "jaldi"])
 def test_no_part_of_day(text):
     assert parse_part_of_day(text) is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("25 Oct 2026", date(2026, 10, 25)),  # the year said, even if past: the tool says so
+        ("Oct 30 2026", date(2026, 10, 30)),
+        ("5 January 2027", date(2027, 1, 5)),
+        ("26 October", date(2026, 10, 26)),  # yesterday, not next year
+        ("aaj nahi kal", date(2026, 10, 28)),
+        ("aaj nahi, parso", date(2026, 10, 29)),
+        ("आज नहीं कल", date(2026, 10, 28)),
+        ("kal nahi 30 oct", date(2026, 10, 30)),
+        ("kal nahi aaungi", date(2026, 10, 28)),
+        ("aaj se 3 din baad", date(2026, 10, 30)),
+        ("teen din baad", date(2026, 10, 30)),
+        ("3 दिन बाद", date(2026, 10, 30)),
+        ("after 2 days", date(2026, 10, 29)),
+    ],
+)
+def test_the_day_that_was_meant(text, expected):
+    assert parse_date(text, TODAY) == expected
+
+
+def test_days_around_new_year():
+    assert parse_date("28 Dec", date(2027, 1, 2)) == date(2026, 12, 28)  # last week, not in a year
+    assert parse_date("5 Jan", date(2026, 12, 30)) == date(2027, 1, 5)
+    assert parse_date("29 Feb", date(2028, 1, 10)) == date(2028, 2, 29)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("5 bajkar 30 minute", "17:30"),
+        ("5 baj ke 5 minute", "17:05"),
+        ("5 बजकर 30 मिनट", "17:30"),
+        ("5 30", "17:30"),
+        ("5 30 pm", "17:30"),
+        ("half past 5", "17:30"),
+        ("quarter to 5", "16:45"),
+        ("kal paanch baje ka kar do", "17:00"),
+        ("kar do paanch baje", "17:00"),
+        ("2026-10-28T17:00:00+05:30", "17:00"),
+        ("paanch bajkar tees minute", None),  # minutes not understood: ask, don't round
+        ("2026-10-28", None),
+    ],
+)
+def test_the_time_that_was_meant(text, expected):
+    assert parse_time(text) == expected

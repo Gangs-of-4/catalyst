@@ -4,6 +4,7 @@ import pytest
 
 from src.booking import service as bk
 from src.core import db
+from src.core import settings as cs
 
 TODAY = date(2026, 10, 27)  # Tuesday
 TOMORROW = date(2026, 10, 28)
@@ -129,3 +130,91 @@ def test_nearest_ordering_is_by_distance(conn, settings):
 def test_specific_doctor(conn, settings):
     slots = bk.find_slots(conn, settings, TOMORROW, "17:00", resource_id="dr-b")
     assert slots and all(s.resource_id == "dr-b" for s in slots)
+
+
+# --- slot length changes, two doctors with one surname, finished visits --------------------------
+
+
+def starts(conn, s, doctor="dr-a", d=TOMORROW):
+    return {sl.time for sl in bk.free_slots(conn, s, d, doctor)}
+
+
+def test_a_longer_slot_never_overlaps_an_earlier_booking(conn, settings):
+    s = {**settings, "slot_min": 15}
+    bk.book(conn, s, "dr-a", TOMORROW, "10:45", "A", None, "phone")
+    s = {**s, "slot_min": 30, "slot_changes": [[db.stamp(), 15]]}
+    assert "10:30" not in starts(conn, s) and {"10:00", "11:00"} <= starts(conn, s)
+    with pytest.raises(bk.BookingError) as e:
+        bk.book(conn, s, "dr-a", TOMORROW, "10:30", "B", None, "phone")
+    assert e.value.code == "SLOT_TAKEN"
+    day = bk.day_grid(conn, s, TOMORROW)
+    column = next(c for c in day["columns"] if c["doctor"]["id"] == "dr-a")
+    assert {x["time"]: x["state"] for x in column["slots"]}["10:30"] == "blocked"
+    assert [b["time"] for b in day["stray"]] == ["10:45"]
+
+
+def test_a_shorter_slot_keeps_an_earlier_bookings_full_length(conn, settings):
+    s = {**settings, "slot_min": 30}
+    bk.book(conn, s, "dr-a", TOMORROW, "10:30", "A", None, "phone")
+    s = {**s, "slot_min": 15, "slot_changes": [[db.stamp(), 30]]}
+    assert not {"10:30", "10:45"} & starts(conn, s) and {"10:15", "11:00"} <= starts(conn, s)
+
+
+def test_overlapping_sessions_offer_each_time_once(settings):
+    s = {**settings, "slot_min": 30, "sessions": [["10:00", "18:00"], ["17:00", "20:00"]]}
+    times = bk.session_times(s)
+    assert len(times) == len(set(times)) and times == sorted(times)
+
+
+def test_a_finished_visit_today_is_not_upcoming(conn, settings, monkeypatch):
+    phone = "+919876543210"
+    bk.book(conn, settings, "dr-a", TODAY, "10:00", "A", phone, "phone")
+    bk.book(conn, settings, "dr-a", TOMORROW, "10:00", "A", phone, "phone")
+    now = bk.config.now()
+    monkeypatch.setattr(bk.config, "now", lambda: now.replace(hour=10, minute=40))
+    assert len(bk.upcoming_for_phone(conn, phone)) == 2, "running late: it can still be moved"
+    monkeypatch.setattr(bk.config, "now", lambda: now.replace(hour=15))
+    assert [r["date"] for r in bk.upcoming_for_phone(conn, phone)] == [TOMORROW.isoformat()]
+
+
+def test_two_moves_at_once_keep_one_booking(conn, settings, monkeypatch):
+    """Both callers read the booking before either moved it: the second move must not add another."""
+    bid = bk.book(conn, settings, "dr-a", TOMORROW, "10:00", "A", None, "phone")
+    before = bk.get(conn, bid)
+    bk.reschedule(conn, settings, bid, "dr-a", TOMORROW, "11:00")
+    monkeypatch.setattr(bk, "get", lambda *_: before)
+    with pytest.raises(bk.BookingError):
+        bk.reschedule(conn, settings, bid, "dr-a", TOMORROW, "12:00")
+    rows = conn.execute(
+        "SELECT time FROM bookings WHERE tenant_id = ? AND status = 'booked'", (conn.tid,)
+    ).fetchall()
+    assert [r["time"] for r in rows] == ["11:00"]
+
+
+@pytest.mark.parametrize(
+    ("said", "found"),
+    [
+        ("Dr. Neha Sharma", "neha"),
+        ("neha sharma madam", "neha"),
+        ("Neha", "neha"),
+        ("Amit Sharma", "amit"),
+        ("amit ji", "amit"),
+        ("Dr Sharma", None),  # which one? ask
+        ("Verma", "verma"),
+        ("Dr. S. Gupta", "sg"),  # initials are all that tells these two apart
+        ("Dr. R. Gupta", "rg"),
+        ("Gupta", None),
+        ("Mehta", None),
+    ],
+)
+def test_doctors_with_the_same_surname(said, found):
+    names = {
+        "amit": "Dr. Amit Sharma",
+        "neha": "Dr. Neha Sharma",
+        "verma": "Dr. Asha Verma",
+        "sg": "Dr. S. Gupta",
+        "rg": "Dr. R. Gupta",
+    }
+    s = {"doctors": [{"id": k, "name": v} for k, v in names.items()]}
+    doctor = cs.match_doctor(s, said)
+    assert (doctor and doctor["id"]) == found

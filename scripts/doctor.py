@@ -109,7 +109,7 @@ def main() -> int:
 
     conn = db.connect()
     conn = conn.for_tenant(seed.ensure(conn))  # the demo clinic
-    numbers = len(alerts.recipients(cs.load(conn)))
+    numbers = len(alerts.recipients(conn, cs.load(conn)))
     print("\nClinic")
     if numbers:
         line(OK, f"{numbers} WhatsApp number(s) can give commands and get alerts")

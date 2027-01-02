@@ -203,17 +203,22 @@ def save_settings(conn: db.Conn, s: dict) -> None:
 
 
 def update_owner_whatsapp(conn: db.Conn, tid: str, new_whatsapp: str) -> str:
-    """Update primary owner WhatsApp. Raises db.Conflict if taken by another business."""
+    """Update primary owner WhatsApp. The old number leaves the settings list too, or that phone
+    would keep getting alerts and giving commands. Raises db.Conflict if taken by another business.
+    """
     norm = ph.normalize(new_whatsapp)
     if not norm:
         raise ValueError(f"'{new_whatsapp}' is not a 10-digit Indian mobile number.")
     if number_taken(conn, norm, tid):
         raise db.Conflict("This WhatsApp number already belongs to another business.")
     with conn:
-        conn.execute(
-            "UPDATE tenants SET owner_whatsapp = ? WHERE id = ?",
-            (norm, tid),
-        )
+        old = ph.normalize(get(conn, tid)["owner_whatsapp"] or "")
         s = load_settings(conn)
+        listed = whatsapp_numbers(s, None)
+        s["whatsapp_numbers"] = [norm, *(n for n in listed if n not in (old, norm))]
+        conn.execute(
+            "UPDATE tenants SET owner_whatsapp = ?, settings = ? WHERE id = ?",
+            (norm, db.dumps(s), tid),
+        )
         _index_numbers(conn, tid, s, norm)
     return norm

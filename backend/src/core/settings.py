@@ -24,12 +24,13 @@ def doctor_name(s: dict, doctor_id: str) -> str:
 
 
 def match_doctor(s: dict, text: str | None) -> dict | None:
-    """Fuzzy match 'Dr Asha', 'asha ji', 'Verma madam', 'dr-a' or 'Doctor A' to a doctor."""
+    """Fuzzy match 'Dr Asha', 'asha ji', 'Verma madam', 'dr-a' or 'Doctor A' to a doctor. None when
+    two doctors fit equally well ('Dr Sharma' with two Sharmas): the caller must say which."""
     if not text:
         return None
     t = text.lower().strip()
     for d in s["doctors"]:
-        if t == d["id"].lower():
+        if t in (d["id"].lower(), d["name"].lower().strip()):
             return d
     t = re.sub(
         r"\b(dr|doctor|doc|daktar|madam|mam|maam|sir|ji|sahab|saheb|se|ke|ko|wali|wale)\b\.?",
@@ -43,16 +44,20 @@ def match_doctor(s: dict, text: str | None) -> dict | None:
             idx = ord(letter) - ord("a")
             return s["doctors"][idx] if 0 <= idx < len(s["doctors"]) else None
         return None
-    best, best_score = None, 0.0
+    scores = []
     for d in s["doctors"]:
         name_words = [w for w in re.split(r"[\s.,-]+", d["name"].lower()) if w not in ("dr", "")]
-        score = max(
-            (difflib.SequenceMatcher(None, w, n).ratio() for w in words for n in name_words),
-            default=0,
-        )
-        if score > best_score:
-            best, best_score = d, score
-    return best if best_score >= 0.75 else None
+        if words == name_words:
+            return d
+        # Every spoken word that fits counts, so "Neha Sharma" beats another Sharma.
+        fits = [
+            max((difflib.SequenceMatcher(None, w, n).ratio() for n in name_words), default=0)
+            for w in words
+        ]
+        scores.append((round(sum(f for f in fits if f >= 0.75), 3), d))
+    best = max((score for score, _ in scores), default=0)
+    found = [d for score, d in scores if score == best]
+    return found[0] if best and len(found) == 1 else None
 
 
 def doctor_slug(name: str, taken: set[str]) -> str:
