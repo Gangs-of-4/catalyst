@@ -8,6 +8,7 @@
  * The template's section is chosen by its `modules`, never by its name (ADR-0033).
  */
 
+import type { RejectedLine } from "@/components/rejected-lines";
 import { passwordProblem, validEmail } from "@/lib/account";
 
 export type Labels = Partial<Record<"resource" | "resource_plural" | "contact" | "booking" | "tenant", string>>;
@@ -33,7 +34,13 @@ export type Template = {
 
 export type AgentState = "updated" | "not_configured" | "failed";
 
-export type SignupResponse = { public_id: string; template: string; agent: AgentState };
+export type SignupResponse = {
+  public_id: string;
+  template: string;
+  agent: AgentState;
+  /** Instruction lines that weren't saved. They aren't kept anywhere, so this is the only time to show them. */
+  rejected?: RejectedLine[];
+};
 
 export type Hours = { start: string; end: string };
 export type NameRow = { name: string };
@@ -154,7 +161,19 @@ export function normalizeMobile(raw: string): string | null {
   return /^[6-9]\d{9}$/.test(digits) ? `+91${digits}` : null;
 }
 
-const blankRow = (row: Record<string, string>) => Object.values(row).every((v) => !v.trim());
+/** For each row that starts before an earlier session has ended, the message the API would give. */
+export function overlapErrors(hours: Hours[]): Record<number, string> {
+  const out: Record<number, string> = {};
+  let end = "";
+  const byStart = hours.map((h, row) => ({ ...h, row })).sort((a, b) => a.start.localeCompare(b.start));
+  for (const h of byStart) {
+    if (h.start < end) out[h.row] = `Opening hours overlap: one starts at ${h.start}, before ${end}.`;
+    if (h.end > end) end = h.end;
+  }
+  return out;
+}
+
+export const blankRow = (row: Record<string, string>) => Object.values(row).every((v) => !v.trim());
 
 /** Quick checks in the browser, worded like the server's. The server stays the source of truth. */
 export function validate(form: SignupForm, template: Template | undefined): FieldErrors {
@@ -174,6 +193,7 @@ export function validate(form: SignupForm, template: Template | undefined): Fiel
     if (!HHMM.test(h.start) || !HHMM.test(h.end) || h.start >= h.end)
       e[`business.hours.${i}`] = "Start must be before end, like 10:00 to 14:00.";
   });
+  for (const [i, message] of Object.entries(overlapErrors(b.hours))) e[`business.hours.${i}`] ??= message;
   if (!b.hours.length) e["business.hours"] = "Add at least one opening time.";
   if (!normalizeMobile(b.owner_whatsapp))
     e["business.owner_whatsapp"] = "Enter your 10-digit Indian mobile number for WhatsApp.";
@@ -208,7 +228,7 @@ export function validate(form: SignupForm, template: Template | undefined): Fiel
 /** For each list the payload filters, the form row index behind each sent item. */
 export type RowMaps = Record<"details.doctors" | "details.services" | "faqs", number[]>;
 
-function keep<T>(rows: T[], isBlank: (row: T) => boolean): { items: T[]; map: number[] } {
+export function keep<T>(rows: T[], isBlank: (row: T) => boolean): { items: T[]; map: number[] } {
   const map: number[] = [];
   rows.forEach((row, i) => {
     if (!isBlank(row)) map.push(i);
@@ -261,7 +281,7 @@ export function toPayload(form: SignupForm, template: Template) {
  * Put server field errors back on the rows the page renders. Dropping blank rows shifts array
  * indexes, so "details.services.0.fee" may really be the form's row 2.
  */
-export function remapErrors(fields: FieldErrors, rowMaps: RowMaps): FieldErrors {
+export function remapErrors(fields: FieldErrors, rowMaps: Record<string, number[]>): FieldErrors {
   const out: FieldErrors = {};
   for (const [key, message] of Object.entries(fields)) {
     let mapped = key;

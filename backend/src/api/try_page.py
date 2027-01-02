@@ -178,6 +178,8 @@ def _calls_today(conn: db.Conn, tenant_id: str | None) -> int:
 def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
     """The call-cap check before the browser starts a web call (contracts.md §1.10). Counts the call
     when it allows it. There is no Vapi budget, so the caps are what keep the demo minutes in check.
+    The call is counted before the check and taken back if refused: checking first would let calls
+    started at the same moment all pass.
     On the `own` stack it also returns the voice service URL and a signed call token (§6.3)."""
     t = tenancy.get(conn, conn.tid)
     stack = voice(conn, t)
@@ -190,19 +192,24 @@ def start(public_id: str, conn: db.Conn = Depends(get_public_conn)) -> dict:
     )
     per_business = _cap("CALLS_PER_BUSINESS_PER_DAY", CALLS_PER_BUSINESS_PER_DAY)
     overall = _cap("DEMO_CALLS_PER_DAY", DEMO_CALLS_PER_DAY)
-    if _calls_today(conn, conn.tid) >= per_business:
-        raise used_up
+    with conn:
+        event = conn.execute(
+            "INSERT INTO events (tenant_id, type, created_at) VALUES (?, ?, ?) RETURNING id",
+            (conn.tid, CALL_EVENT, db.stamp()),
+        ).fetchone()
     everyone = db.connect_unchecked()  # the overall cap counts every business's calls
     try:
-        if _calls_today(everyone, None) >= overall:
-            raise used_up
+        allowed = (
+            _calls_today(conn, conn.tid) <= per_business and _calls_today(everyone, None) <= overall
+        )
     finally:
         everyone.close()
-    with conn:
-        conn.execute(
-            "INSERT INTO events (tenant_id, type, created_at) VALUES (?, ?, ?)",
-            (conn.tid, CALL_EVENT, db.stamp()),
-        )
+    if not allowed:
+        with conn:
+            conn.execute(
+                "DELETE FROM events WHERE tenant_id = ? AND id = ?", (conn.tid, event["id"])
+            )
+        raise used_up
     # TODO(V8, #87): a neutral name for this limit; it reads VAPI_MAX_CALL_SECONDS for both stacks.
     max_seconds = vapi.max_call_seconds()
     if stack["stack"] != "own":

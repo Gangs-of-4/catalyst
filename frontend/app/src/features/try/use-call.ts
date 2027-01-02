@@ -189,6 +189,7 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
         onError: (message) => {
           erroredRef.current = true;
           setProblem({ kind: "other", message });
+          callRef.current?.stop(); // the page is about to drop the call, so it mustn't run on unseen
           finish();
         },
         onCallerHeard: () => {
@@ -203,7 +204,7 @@ export function useCall(info: TryInfo | null, onCallEnded: () => void) {
             ? await startCall(vapiTarget.public_key, vapiTarget.assistant_id, events, ctrl.signal)
             : null;
       if (!call) return;
-      if (cancelled()) {
+      if (cancelled() || erroredRef.current) {
         call.stop(); // belt and braces: never keep a call the page no longer wants
         return;
       }

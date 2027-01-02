@@ -93,6 +93,10 @@ export function time12(hhmm: string): string {
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${suffix}`;
 }
 
+/** "2026-11-15" → "Sun, 15 Nov", as the backend writes short dates. */
+export const shortDate = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
 /** "+919000000001" → "90000 00001"; anything else as-is. */
 export const formatPhone = (p: string | null) => (p ?? "").replace(/^\+91(\d{5})(\d{5})$/, "$1 $2");
 

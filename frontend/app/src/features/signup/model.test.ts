@@ -7,6 +7,7 @@ import {
   firstErrorStep,
   initialForm,
   normalizeMobile,
+  overlapErrors,
   remapErrors,
   stepOf,
   switchTemplate,
@@ -77,6 +78,23 @@ describe("validate", () => {
         "user.password",
       ].sort(),
     );
+  });
+
+  it("marks a session that starts before another one ends, in whatever order they were typed", () => {
+    const f = filledClinic();
+    f.business.hours = [
+      { start: "17:15", end: "20:00" },
+      { start: "10:00", end: "18:00" },
+    ];
+    expect(validate(f, CLINIC)).toEqual({ "business.hours.0": "Opening hours overlap: one starts at 17:15, before 18:00." });
+    f.business.hours[1]!.end = "17:15"; // back to back is fine
+    expect(validate(f, CLINIC)).toEqual({});
+  });
+
+  it("finds every overlapping session, also inside a longer one", () => {
+    const h = (start: string, end: string) => ({ start, end });
+    expect(Object.keys(overlapErrors([h("09:00", "18:00"), h("10:00", "11:00"), h("12:00", "13:00"), h("18:00", "20:00")]))).toEqual(["1", "2"]);
+    expect(overlapErrors([h("10:00", "14:00"), h("", "")])).toEqual({});
   });
 
   it("skips the bookings section for an orders template", () => {

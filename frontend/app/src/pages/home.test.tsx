@@ -68,6 +68,26 @@ describe("<HomePage>", () => {
     expect(init?.headers).toMatchObject({ "X-Requested-With": "catalyst" });
   });
 
+  it("says so and stays when logging out fails, because they are still logged in", async () => {
+    mockApi({ "/api/me": () => json(200, ME), "/api/logout": () => json(500, { detail: "Something went wrong.", code: "INTERNAL" }) });
+    render(<Toaster />);
+    renderHome();
+    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    expect(await screen.findByText("Couldn't log out just now. Please try again.")).toBeTruthy();
+    expect(screen.queryByTestId("where")).toBeNull();
+    expect((screen.getByRole("button", { name: "Log out" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("goes to the login page when the session was already gone", async () => {
+    mockApi({
+      "/api/me": () => json(200, ME),
+      "/api/logout": () => json(401, { detail: "Please log in to continue.", code: "UNAUTHENTICATED" }),
+    });
+    renderHome();
+    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    expect((await screen.findByTestId("where")).textContent).toBe("/login");
+  });
+
   it("offers a retry when the backend can't be reached", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
     renderHome();

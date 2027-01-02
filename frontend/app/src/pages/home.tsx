@@ -232,8 +232,13 @@ export function HomePage() {
     setLeaving(true);
     try {
       await logout();
-    } catch {
-      // The cookie may already be gone; either way the owner wants to be on the login page.
+    } catch (err) {
+      // 401: the session was already gone, which is what they wanted. Anything else: still logged in.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        toast.error("Couldn't log out just now. Please try again.");
+        setLeaving(false);
+        return;
+      }
     }
     toast.success("You're logged out.");
     navigate("/login", { replace: true });

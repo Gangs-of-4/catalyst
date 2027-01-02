@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ApiError } from "@/lib/api";
 
-import { addBooking, type Alternative, type Doctor, time12 } from "./api";
+import { addBooking, type Alternative, type Doctor, shortDate, time12 } from "./api";
 
 export type WalkInTarget = { doctor: Doctor; date: string; time: string; dayLabel: string };
 
@@ -74,7 +74,7 @@ export function WalkInDialog({ target, doctors, onClose, onSaved }: Props) {
   function pick(a: Alternative) {
     if (!slot) return;
     const doctor = doctors.find((d) => d.id === a.doctor_id) ?? slot.doctor;
-    setSlot({ ...slot, doctor, date: a.date, time: a.time, dayLabel: a.date === slot.date ? slot.dayLabel : a.date });
+    setSlot({ ...slot, doctor, date: a.date, time: a.time, dayLabel: a.date === slot.date ? slot.dayLabel : shortDate(a.date) });
     setProblem(null);
     setAlternatives([]);
   }
@@ -120,6 +120,7 @@ export function WalkInDialog({ target, doctors, onClose, onSaved }: Props) {
                   {alternatives.map((a) => (
                     <Button key={`${a.doctor_id}-${a.date}-${a.time}`} size="sm" variant="outline" onClick={() => pick(a)}>
                       {time12(a.time)} · {doctorName(a.doctor_id)}
+                      {a.date !== slot?.date && ` · ${shortDate(a.date)}`}
                     </Button>
                   ))}
                 </div>

@@ -4,7 +4,8 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from src.core import db
+from src.channels.whatsapp import summary
+from src.core import config, db
 from src.main import app
 
 SECRET = "test-secret"
@@ -196,6 +197,44 @@ def test_end_of_call_report_sets_outcome(client):
         .fetchone()
     )
     assert tuple(row) == ("booked", "Caller booked for tomorrow 11 AM.", 0)
+
+
+def ended(client, call_id, **times):
+    report = {
+        "type": "end-of-call-report",
+        "call": {"id": call_id},
+        "artifact": {"transcript": "AI: Namaste\nUser: timing?"},
+        **times,
+    }
+    assert post(client, {"message": report}).status_code == 200
+    row = (
+        db.connect_unchecked()
+        .execute("SELECT started_at, ended_at FROM calls WHERE id = ?", (call_id,))
+        .fetchone()
+    )
+    return tuple(row)
+
+
+def test_call_times_are_stored_in_ist(client):
+    """Vapi sends UTC. Kept as sent, a call at 01:00 IST would count for the day before."""
+    times = ended(
+        client,
+        "c-night",
+        startedAt="2026-10-26T19:30:00.000Z",
+        endedAt="2026-10-26T19:32:05.123Z",
+    )
+    assert times == ("2026-10-27T01:00:00+05:30", "2026-10-27T01:02:05+05:30")
+    conn = db.connect_unchecked()
+    tid = conn.execute("SELECT tenant_id FROM calls WHERE id = 'c-night'").fetchone()[0]
+    assert summary.day_stats(conn.for_tenant(tid), config.now().date())["calls"] == 1
+
+
+@pytest.mark.parametrize("bad", ["yesterday", "", None, 1761507000, "2026-10-26T19:30:00"])
+def test_a_bad_call_time_keeps_the_earlier_one(client, bad):
+    now = db.stamp()
+    assert ended(client, "c-new", startedAt=bad, endedAt=bad) == (now, now)
+    good = ended(client, "c-old", startedAt="2026-10-27T03:00:00Z", endedAt="2026-10-27T03:01:00Z")
+    assert ended(client, "c-old", startedAt=bad, endedAt=bad) == good
 
 
 def test_end_of_call_without_tools_is_answered_or_hung_up(client):

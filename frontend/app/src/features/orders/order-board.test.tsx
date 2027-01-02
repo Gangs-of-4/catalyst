@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -228,6 +228,54 @@ describe("order board (wholesale desk)", () => {
     expect(posts(fetchMock, "/api/orders")).toHaveLength(2);
   });
 
+  it("says so when a try that got no answer had saved the order as it was before the change", async () => {
+    let n = 0;
+    const saved = order({ id: 6, number: 18, contact_name: null, phone: null, source: "walk_in" }); // 10 packs, ₹220
+    const fetchMock = mockApi({
+      "/api/orders": (init) => {
+        if (init?.method !== "POST") return json(200, { orders: ORDERS, next_before_id: null });
+        if (++n === 1) throw new TypeError("Failed to fetch"); // saved, but the answer never arrived
+        return json(200, n === 2 ? saved : order({ id: 7, number: 19 }));
+      },
+    });
+    renderDesk();
+    const dialog = await openNewOrder();
+    fillOrder(dialog);
+    const save = within(dialog).getByRole("button", { name: /Save order/ });
+    fireEvent.click(save);
+    await within(dialog).findByText(/Can't reach Catalyst/);
+    fireEvent.change(within(dialog).getByLabelText("Qty for product 1"), { target: { value: "20" } });
+    fireEvent.click(save);
+    expect(await within(dialog).findByText(/Your first try was saved as order #18 for Example Stores \(₹220\)/)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save as a new order" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const [first, second, third] = posts(fetchMock, "/api/orders");
+    expect(second.idempotency_key).toBe(first.idempotency_key); // a new key here could save it twice unasked
+    expect(third.idempotency_key).not.toBe(first.idempotency_key);
+    expect(third).toMatchObject({ items: [{ product_id: 1, qty: 20 }], allow_duplicate: true });
+  });
+
+  it("just saves again when the same order is resent after no answer", async () => {
+    let n = 0;
+    mockApi({
+      "/api/orders": (init) => {
+        if (init?.method !== "POST") return json(200, { orders: ORDERS, next_before_id: null });
+        if (++n === 1) throw new TypeError("Failed to fetch");
+        return json(200, order({ id: 6, number: 18, contact_name: null, source: "walk_in" }));
+      },
+    });
+    renderDesk();
+    const dialog = await openNewOrder();
+    fillOrder(dialog);
+    fireEvent.change(within(dialog).getByLabelText("Shop name"), { target: { value: " Example   Stores " } });
+    fireEvent.change(within(dialog).getByLabelText(/Mobile number/), { target: { value: "090000 00005" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save order/ }));
+    await within(dialog).findByText(/Can't reach Catalyst/);
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save order/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("asks for the shop and a product before sending", async () => {
     const fetchMock = mockApi();
     renderDesk();
@@ -236,5 +284,88 @@ describe("order board (wholesale desk)", () => {
     expect(await within(dialog).findByText("Please write the shop's name.")).toBeTruthy();
     expect(within(dialog).getByText("Add at least one product.")).toBeTruthy();
     expect(posts(fetchMock, "/api/orders")).toHaveLength(0);
+  });
+});
+
+describe("order board with more than one page", () => {
+  /** A backend holding orders 1..n, served newest first in pages like GET /api/orders. */
+  function backend(n: number) {
+    const store = { orders: [] as Order[] };
+    const add = (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const id = store.orders.length + 1;
+        store.orders.push(order({ id, number: id, shop_name: `Shop ${id}` }));
+      }
+    };
+    add(n);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const fetchMock = mockApi();
+    const reply = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://x");
+      if (url.pathname !== "/api/orders") return reply(input, init);
+      const before = Number(url.searchParams.get("before_id")) || Infinity;
+      const found = store.orders.filter((o) => o.id < before).reverse();
+      const page = found.slice(0, 50);
+      return json(200, { orders: page, next_before_id: found.length > 50 ? page.at(-1)!.id : null });
+    });
+    return { store, add };
+  }
+  const shown = () => within(screen.getByRole("list", { name: "Orders" })).getAllByRole("listitem").filter((li) => /Shop \d/.test(li.textContent ?? ""));
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const newCount = () => screen.getByText("New", { selector: "dt" }).parentElement!.textContent;
+
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps orders that new ones push off the newest page", async () => {
+    const { add } = backend(48);
+    renderDesk();
+    await screen.findByText("Shop 1");
+    add(7);
+    await pass(5100);
+    expect(screen.getByText("Shop 55")).toBeTruthy();
+    expect(screen.getByText("Shop 1")).toBeTruthy();
+    expect(shown()).toHaveLength(55);
+    expect(newCount()).toBe("New55");
+    expect(screen.queryByText(/Numbers here count/)).toBeNull(); // everything is loaded
+  });
+
+  it("says what the numbers count while older orders aren't loaded, and leaves no gap", async () => {
+    const { add } = backend(60);
+    renderDesk();
+    await screen.findByText("Shop 60");
+    expect(screen.getByText(/Numbers here count the newest 50 orders/)).toBeTruthy();
+    add(3);
+    await pass(5100);
+    fireEvent.click(screen.getByRole("button", { name: /Show older orders/ }));
+    await screen.findByText("Shop 1");
+    expect(shown()).toHaveLength(63);
+    expect(newCount()).toBe("New63");
+    expect(screen.queryByText(/Numbers here count/)).toBeNull();
+  });
+
+  it("starts again from the newest page after missing a whole page of orders", async () => {
+    const { add } = backend(10);
+    renderDesk();
+    await screen.findByText("Shop 10");
+    add(70);
+    await pass(5100);
+    expect(shown()).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: /Show older orders/ }));
+    await screen.findByText("Shop 1");
+    expect(shown()).toHaveLength(80);
+  });
+
+  it("picks up changes made elsewhere to orders below the newest page", async () => {
+    const { store, add } = backend(50);
+    renderDesk();
+    await screen.findByText("Shop 1");
+    add(1);
+    await pass(5100);
+    expect(screen.getByText("Shop 1")).toBeTruthy();
+    store.orders[0] = { ...store.orders[0]!, status: "delivered", next: [] };
+    await pass(60_000);
+    expect(screen.queryByText("Shop 1")).toBeNull(); // no longer open
+    expect(newCount()).toBe("New50");
   });
 });

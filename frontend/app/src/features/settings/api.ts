@@ -1,4 +1,5 @@
 /** Business settings (contracts.md §6.1 `GET/PUT /api/settings`). */
+import type { RejectedLine } from "@/components/rejected-lines";
 import { api } from "@/lib/api";
 
 export type Faq = { q: string; a: string };
@@ -66,7 +67,7 @@ export const removeBlock = (id: number) =>
   api<{ blocks: Block[]; agent: string }>(`/api/settings/blocks/${id}`, { method: "DELETE" });
 
 /** Custom instructions ("Agent ko aur kya batana hai?"), screened line by line (contracts.md §6.1). */
-export type Rejected = { line: string; reason: string };
+export type Rejected = RejectedLine;
 export type InstructionsState = { text: string; version_id: number | null; rejected: Rejected[]; max_chars: number };
 export type InstructionsSave = { accepted: string[]; rejected: Rejected[]; version_id: number | null; agent: string };
 

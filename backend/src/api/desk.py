@@ -54,15 +54,20 @@ def day(
     return {**grid, "label": label, "long": spoken_date(d), "short": short_date(d)}
 
 
-def _booking_error(e: bk.BookingError, s: dict) -> ApiError:
+def _booking_error(e: bk.BookingError, s: dict, asked: date | None = None) -> ApiError:
     """One mapping from booking errors to the page's error shape. Whenever the booking service found
     free times nearby (a taken slot, a closed day, a time that isn't a slot start), the page gets
-    them both in words and as `alternatives`, so the receptionist never has to guess."""
+    them both in words and as `alternatives`, so the receptionist never has to guess. A time on
+    another day than `asked` says which day."""
     status, code = {"SLOT_TAKEN": (409, "SLOT_TAKEN"), "NOT_FOUND": (404, "NOT_FOUND")}.get(
         e.code, (422, "VALIDATION")
     )
     alts = e.alternatives[:3]
-    said = ", ".join(f"{spoken_time(a.time)} {cs.doctor_name(s, a.resource_id)}" for a in alts)
+    said = ", ".join(
+        f"{spoken_time(a.time)} {cs.doctor_name(s, a.resource_id)}"
+        + (f" ({short_date(a.date)})" if a.date != asked else "")
+        for a in alts
+    )
     detail = "That slot isn't free." if e.code == "SLOT_TAKEN" or alts else f"{str(e).rstrip('.')}."
     return ApiError(
         status,
@@ -96,12 +101,11 @@ def add_booking(body: WalkIn, conn: db.Conn = Depends(require_bookings)) -> dict
     if body.source not in ("walk_in", "whatsapp"):
         raise ApiError(422, "VALIDATION", "Source must be walk_in or whatsapp.")
     s = cs.load(conn)
+    day_ = _day(body.date)
     try:
-        bid = bk.book(
-            conn, s, body.doctor_id, _day(body.date), body.time, body.name, phone, body.source
-        )
+        bid = bk.book(conn, s, body.doctor_id, day_, body.time, body.name, phone, body.source)
     except bk.BookingError as e:
-        raise _booking_error(e, s) from e
+        raise _booking_error(e, s, day_) from e
     return {"id": bid}
 
 

@@ -293,6 +293,30 @@ describe("<TryPage>", () => {
     expect(await screen.findByText(/no sound from your microphone reached it/)).toBeTruthy();
   });
 
+  it("hangs up when an error resets the page, so no call runs on without an End button", async () => {
+    let events: CallEvents | undefined;
+    const stop = vi.fn();
+    startCallMock.mockImplementation(async (_key: string, _asst: string, ev: CallEvents) => {
+      events = ev;
+      return { stop };
+    });
+    mockApi({
+      "GET /api/try/abc123": () => json(200, INFO),
+      "GET /api/try/abc123/board": () => json(200, bookings()),
+      "GET /healthz": () => json(200, { ok: true }),
+      "POST /api/try/abc123/start": () => json(200, { max_call_seconds: 180 }),
+    });
+    renderAt("/b/abc123/try");
+    await screen.findByText("Ramesh G.");
+    fireEvent.click(screen.getByRole("button", { name: "Talk to your front desk" }));
+    await waitFor(() => expect(startCallMock).toHaveBeenCalled());
+    act(() => events!.onLive());
+    await screen.findByRole("button", { name: "End the call" });
+    act(() => events!.onError("Something broke."));
+    expect(await screen.findByText("Something broke.")).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the server's sentence when today's minutes are used up, without starting a call", async () => {
     mockApi({
       "GET /api/try/abc123": () => json(200, INFO),

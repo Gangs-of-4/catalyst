@@ -58,6 +58,14 @@ export class CallCancelled extends Error {
   }
 }
 
+/** What the SDK reports on its "error" event but carries on from, in its own words "non-critical". */
+const CALL_GOES_ON = new Set([
+  "audio-processing-setup-error",
+  "audio-processor-recovery-error",
+  "audio-observer-setup-error",
+  "video-recording-setup-error",
+]);
+
 type VapiClass = typeof import("@vapi-ai/web").default;
 
 /**
@@ -134,7 +142,9 @@ export async function startCall(
       events.onTranscript(m.role === "assistant" ? "assistant" : "user", m.transcript);
     }
   });
-  vapi.on("error", (e: unknown) => events.onError(errorText(e)));
+  vapi.on("error", (e: unknown) => {
+    if (!CALL_GOES_ON.has((e as { type?: string } | undefined)?.type ?? "")) events.onError(errorText(e));
+  });
   const stop = () => void vapi.stop();
   signal?.addEventListener("abort", stop, { once: true });
   try {

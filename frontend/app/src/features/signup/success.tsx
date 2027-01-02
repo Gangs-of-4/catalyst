@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, Clock } from "lucide-react";
 import { Link } from "react-router";
 
+import { type RejectedLine, RejectedLines } from "@/components/rejected-lines";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,6 +13,7 @@ type SuccessProps = {
   publicId: string;
   template: Template;
   agent: AgentState;
+  rejected: RejectedLine[];
 };
 
 const AGENT: Record<AgentState, { badge: "success" | "neutral" | "destructive"; label: string; text: string }> = {
@@ -36,7 +38,7 @@ const AGENT: Record<AgentState, { badge: "success" | "neutral" | "destructive"; 
  * Shown after a successful signup. The owner is already logged in (the session cookie is set).
  * Offers the test page (talk to the agent) and the home page.
  */
-export function SignupSuccess({ businessName, publicId, template, agent }: SuccessProps) {
+export function SignupSuccess({ businessName, publicId, template, agent, rejected }: SuccessProps) {
   const a = AGENT[agent];
   const Icon = agent === "updated" ? CheckCircle2 : agent === "failed" ? AlertCircle : Clock;
   return (
@@ -57,6 +59,15 @@ export function SignupSuccess({ businessName, publicId, template, agent }: Succe
           <Icon aria-hidden /> {a.label}
         </Badge>
         <p className="text-body">{a.text}</p>
+        <RejectedLines lines={rejected}>
+          <p>
+            Everything else is saved. You can write {rejected.length === 1 ? "it" : "them"} differently in{" "}
+            <Link to="/settings" className="font-medium underline underline-offset-4">
+              Settings
+            </Link>
+            , under &ldquo;Your own instructions&rdquo;.
+          </p>
+        </RejectedLines>
       </CardContent>
       <CardFooter className="flex-wrap">
         <Button asChild>

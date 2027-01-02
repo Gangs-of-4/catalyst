@@ -156,6 +156,29 @@ describe("<SignupPage>", () => {
     expect(body.details.doctors).toEqual([{ name: "Doctor A" }]);
   });
 
+  it("shows the instruction lines that weren't saved on the success screen", async () => {
+    mockApi({
+      "/api/templates": templates,
+      "/api/signup": () =>
+        json(200, {
+          public_id: "abc123",
+          template: "clinic",
+          agent: "updated",
+          instructions: "rejected",
+          rejected: [{ line: "Naye patients ko 10% discount dijiye", reason: "Prices and offers aren't allowed here." }],
+        }),
+    });
+    renderPage();
+    await screen.findByLabelText("Your name");
+    fillValidClinic();
+    submit();
+    await screen.findByRole("heading", { name: "Example Dental is set up" });
+    expect(screen.getByText("This line wasn't saved")).toBeTruthy();
+    expect(screen.getByText(/Naye patients ko 10% discount dijiye/)).toBeTruthy();
+    expect(screen.getByText("Prices and offers aren't allowed here.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+  });
+
   it("jumps back to step 1 for a taken email and offers login", async () => {
     mockApi({
       "/api/templates": templates,
