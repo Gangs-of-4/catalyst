@@ -52,16 +52,21 @@ def team_alert(kind: str, text: str, now: float | None = None) -> int:
     return sent
 
 
-def sarvam_failed(what: str, call_id: str, now: float | None = None) -> None:
-    """A Sarvam part (ear, brain or voice) stopped working during a call."""
+def sarvam_failed(
+    what: str, call_id: str, now: float | None = None, *, heard: bool, callback: bool
+) -> None:
+    """A Sarvam part (ear, brain or voice) stopped working during a call. `heard`: the caller heard
+    the apology. `callback`: an urgent callback was logged (a web call has no number to ring)."""
     global _last_failure
     now = time.time() if now is None else now
     with _lock:
         _last_failure = now
     team_alert(
         "sarvam_down",
-        f"Catalyst voice: Sarvam's {what} stopped working during call {call_id}. The caller heard"
-        " an apology and an urgent callback was logged. Check the Sarvam key and credit.",
+        f"Catalyst voice: Sarvam's {what} stopped working during call {call_id}. The caller"
+        f" {'heard' if heard else 'did NOT hear'} the apology, and"
+        f" {'an urgent callback was logged' if callback else 'no callback was logged'}."
+        " Check the Sarvam key and credit.",
         now,
     )
 

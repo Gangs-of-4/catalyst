@@ -133,7 +133,7 @@ jobs:
         run: pip install -r requirements-voice.txt
 
       - name: Pytest (voice)
-        run: python -m pytest -v tests/test_voice_pipeline.py tests/test_voice_call.py tests/test_listening.py
+        run: python -m pytest -v tests/test_voice_*.py tests/test_listening.py
 
       - name: The tests really ran
         run: python -c "import pipecat"
