@@ -3,9 +3,10 @@
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from .. import analytics
-from ..core import db, tenancy
+from ..core import config, db, tenancy
 from ..orders import catalog
 from ..safety import post_call
 from ..verticals import loader
@@ -90,7 +91,7 @@ class Report:
     summary: str | None = None
     recording_url: str | None = None
     started_at: str | None = None  # None keeps the time of the first `touch`
-    ended_at: str | None = None  # None means now
+    ended_at: str | None = None  # None keeps an earlier report's time, else means now
 
 
 def finish(conn: db.Conn, call_id: str, r: Report) -> str:
@@ -102,7 +103,7 @@ def finish(conn: db.Conn, call_id: str, r: Report) -> str:
         "SELECT * FROM calls WHERE tenant_id = ? AND id = ?", (conn.tid, call_id)
     ).fetchone()
     result = outcome(row, r.user_spoke)
-    ended = r.ended_at or db.stamp()
+    ended = r.ended_at or row["ended_at"] or db.stamp()
     with conn:
         first_report = (
             conn.execute(
@@ -137,6 +138,18 @@ def finish(conn: db.Conn, call_id: str, r: Report) -> str:
     return result
 
 
+def _ist(value: object) -> str | None:
+    """Vapi's UTC time as `db.stamp()` text, so a call counts on its IST day and sorts with the
+    others. None for anything that isn't a time with an offset."""
+    try:
+        t = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if t is None or t.tzinfo is None:
+        return None
+    return t.astimezone(config.IST).isoformat(timespec="seconds")
+
+
 def end_of_call(conn: db.Conn, message: dict) -> str | None:
     """Vapi's end-of-call report (contracts.md §1.10)."""
     call = message.get("call") or {}
@@ -156,7 +169,7 @@ def end_of_call(conn: db.Conn, message: dict) -> str | None:
             ended_reason=message.get("endedReason") or call.get("endedReason"),
             summary=analysis.get("summary") or message.get("summary"),
             recording_url=artifact.get("recordingUrl") or message.get("recordingUrl"),
-            started_at=message.get("startedAt"),
-            ended_at=message.get("endedAt") or call.get("endedAt"),
+            started_at=_ist(message.get("startedAt")),
+            ended_at=_ist(message.get("endedAt") or call.get("endedAt")),
         ),
     )

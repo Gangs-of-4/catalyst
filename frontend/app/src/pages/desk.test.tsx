@@ -198,6 +198,40 @@ describe("<DeskPage>", () => {
     expect(body).toMatchObject({ doctor_id: "doc-b", time: "10:45", name: "Sita K" });
   });
 
+  it("says which day a free time is on when it isn't the day asked for", async () => {
+    mockApi({
+      "/api/desk/bookings": () =>
+        json(409, {
+          detail: "That slot isn't free. Free nearby: 10:30 AM Doctor A (Fri, 13 Nov).",
+          code: "SLOT_TAKEN",
+          alternatives: [{ doctor_id: "doc-a", date: "2026-11-13", time: "10:30" }],
+        }),
+    });
+    renderDesk();
+    fireEvent.click(await screen.findByRole("button", { name: "Add a booking at 10:30 am with Doctor A" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Patient's name"), { target: { value: "Sita K" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save booking/ }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "10:30 am · Doctor A · Fri, 13 Nov" }));
+    expect(within(dialog).getByText("Doctor A · 10:30 am · Fri, 13 Nov")).toBeTruthy();
+  });
+
+  it("dates an inbox item from an earlier day, and only the time for today's", async () => {
+    const item = { kind: "callback", urgent: 0, phone: null, reason: null, note: null };
+    mockApi({
+      "/api/inbox": () =>
+        json(200, [
+          { ...item, id: 5, name: "Anil P", created_at: "2026-10-27T10:05:00" },
+          { ...item, id: 6, name: "Sita K", created_at: new Date().toISOString() },
+        ]),
+    });
+    renderDesk();
+    const old = (await screen.findByText("Anil P")).closest("li")!;
+    expect(within(old).getByText(/^27 Oct,? 10:05 am$/)).toBeTruthy();
+    const fresh = screen.getByText("Sita K").closest("li")!;
+    expect(within(fresh).getByText(/^\d{1,2}:\d\d [ap]m$/)).toBeTruthy();
+  });
+
   it("marks a patient arrived", async () => {
     const fetchMock = mockApi({ "/api/desk/bookings/1/status": () => json(200, { ok: true }) });
     renderDesk();

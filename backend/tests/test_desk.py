@@ -24,6 +24,20 @@ def test_writes_need_the_app_header(client):
     assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN"
 
 
+def test_free_times_on_another_day_say_so(client):
+    """The clinic closes today: the nearest free times are tomorrow's."""
+    assert client.post("/api/settings/blocks", json={"date": "2026-10-27"}).status_code == 200
+    body = {"doctor_id": "dr-b", "date": "2026-10-27", "time": "12:00", "name": "Walk In"}
+    r = client.post("/api/desk/bookings", json=body).json()
+    assert {a["date"] for a in r["alternatives"]} == {"2026-10-28"}
+    assert r["detail"].count("(Wed, 28 Oct)") == len(r["alternatives"])
+    # On the day asked for, only the time and the doctor.
+    body["date"] = "2026-10-28"
+    assert client.post("/api/desk/bookings", json=body).status_code == 200
+    r = client.post("/api/desk/bookings", json=body).json()
+    assert {a["date"] for a in r["alternatives"]} == {"2026-10-28"} and "(" not in r["detail"]
+
+
 def test_walk_in_conflict_and_status(client):
     body = {
         "doctor_id": "dr-b",

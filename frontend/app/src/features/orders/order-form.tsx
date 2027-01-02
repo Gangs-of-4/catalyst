@@ -9,8 +9,8 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-import { createOrder, formatInr, type Order, type Product } from "./api";
-import { type Draft, draftTotal, type Line, newLine, qtyOf } from "./draft";
+import { createOrder, formatInr, type NewOrder, type Order, type Product } from "./api";
+import { type Draft, draftTotal, type Line, newKey, newLine, qtyOf, sameOrder } from "./draft";
 
 function matches(products: Product[], query: string, taken: Set<number>) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -110,7 +110,7 @@ function ProductPicker({
 
 type Props = {
   draft: Draft;
-  onDraft: (d: Draft) => void;
+  onDraft: React.Dispatch<React.SetStateAction<Draft>>;
   products: Product[];
   catalogError: string | null;
   onSaved: (order: Order) => void;
@@ -130,6 +130,7 @@ export function OrderForm({ draft, onDraft, products, catalogError, onSaved, onC
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [problem, setProblem] = React.useState<string | null>(null);
   const [duplicate, setDuplicate] = React.useState<Order | null>(null);
+  const [earlier, setEarlier] = React.useState<Order | null>(null); // saved by a try whose answer was lost
 
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => onDraft({ ...draft, [k]: v });
   const setLine = (i: number, l: Line) => onDraft({ ...draft, lines: draft.lines.map((x, j) => (j === i ? l : x)) });
@@ -147,32 +148,39 @@ export function OrderForm({ draft, onDraft, products, catalogError, onSaved, onC
     return e;
   }
 
-  async function save(allowDuplicate = false, retried = false): Promise<void> {
+  async function save({ allowDuplicate = false, retried = false, key = draft.idempotencyKey } = {}): Promise<void> {
     const e = check();
     setErrors(e);
     setProblem(null);
     setDuplicate(null);
+    setEarlier(null);
     if (Object.keys(e).length) return;
     setSaving(true);
+    const body: NewOrder = {
+      shop_name: draft.shop_name.trim(),
+      contact_name: draft.contact_name.trim(),
+      phone: draft.phone.trim(),
+      notes: draft.notes.trim(),
+      source: draft.source,
+      items: draft.lines.filter((l) => l.product).map((l) => ({ product_id: l.product!.id, qty: qtyOf(l) })),
+      idempotency_key: key,
+      allow_duplicate: allowDuplicate,
+    };
     try {
-      const order = await createOrder({
-        shop_name: draft.shop_name.trim(),
-        contact_name: draft.contact_name.trim(),
-        phone: draft.phone.trim(),
-        notes: draft.notes.trim(),
-        source: draft.source,
-        items: draft.lines.filter((l) => l.product).map((l) => ({ product_id: l.product!.id, qty: qtyOf(l) })),
-        idempotency_key: draft.idempotencyKey,
-        allow_duplicate: allowDuplicate,
-      });
-      onSaved(order);
+      const order = await createOrder(body);
+      // The key returns the order an earlier try saved. If it was changed since, that isn't this one.
+      if (draft.maybeSaved && key === draft.idempotencyKey && !sameOrder(order, body)) setEarlier(order);
+      else onSaved(order);
     } catch (err) {
       if (onAuthError(err)) return;
+      if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) {
+        onDraft((d) => (d.idempotencyKey === draft.idempotencyKey ? { ...d, idempotencyKey: key, maybeSaved: true } : d));
+      }
       if (!(err instanceof ApiError)) {
         setProblem("Couldn't save the order. Please try again.");
       } else if (err.code === "TRY_AGAIN" && !retried) {
         setSaving(false);
-        return save(allowDuplicate, true); // several orders took the same number at once: just save again
+        return save({ allowDuplicate, retried: true, key }); // several orders took the same number at once: just save again
       } else if (err.code === "DUPLICATE_ORDER") {
         const existing = err.alternatives[0] as Order | undefined;
         setDuplicate(existing ?? null);
@@ -193,6 +201,7 @@ export function OrderForm({ draft, onDraft, products, catalogError, onSaved, onC
   return (
     <form
       noValidate
+      inert={saving} // a change made while it saves would be lost
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -284,7 +293,23 @@ export function OrderForm({ draft, onDraft, products, catalogError, onSaved, onC
             <Button size="sm" variant="outline" onClick={onDiscard}>
               Keep #{duplicate.number}
             </Button>
-            <Button size="sm" onClick={() => void save(true)}>
+            <Button size="sm" onClick={() => void save({ allowDuplicate: true })}>
+              Save as a new order
+            </Button>
+          </div>
+        </div>
+      )}
+      {earlier && (
+        <div role="alert" className="flex flex-col gap-2 rounded-md bg-live-soft px-3 py-2.5 text-sm text-live-text">
+          <p>
+            Your first try was saved as order #{earlier.number} for {earlier.shop_name} ({earlier.total}), without the changes you
+            made after it. To use this version, save it as a new order and cancel #{earlier.number}.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={onDiscard}>
+              Keep #{earlier.number}
+            </Button>
+            <Button size="sm" onClick={() => void save({ allowDuplicate: true, key: newKey() })}>
               Save as a new order
             </Button>
           </div>

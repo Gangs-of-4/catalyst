@@ -2,7 +2,7 @@
  * The settings form: the API's settings as editable rows (phones show "+91 90000 00001" style
  * numbers as typed), and back to the PUT body. Pure functions, so they're easy to test.
  */
-import type { Hours } from "@/features/signup/model";
+import { blankRow, type Hours, keep, normalizeMobile, overlapErrors, remapErrors } from "@/features/signup/model";
 
 import { type Faq, isBookings, type Service, type Settings } from "./api";
 
@@ -72,6 +72,12 @@ export function toForm(s: Settings): Form {
   return { ...base, kind: "orders", min_order: s.min_order ?? "", delivery_area: s.delivery_area ?? "" };
 }
 
+/** The form with one WhatsApp number (E.164) replaced by another, however it was typed. */
+export const swapNumber = (f: Form, from: string, to: string): Form => ({
+  ...f,
+  whatsapp_numbers: f.whatsapp_numbers.map((n) => (normalizeMobile(n) === from ? showPhone(to) : n)),
+});
+
 /** The PUT body. Empty optional rows are dropped, so a half-added row never blocks a save. */
 export function toBody(f: Form): Settings {
   const common = {
@@ -81,7 +87,7 @@ export function toBody(f: Form): Settings {
     landmark: f.landmark.trim(),
     sessions: f.hours.map((h) => [h.start, h.end] as [string, string]),
     closed_weekdays: f.closed_weekdays,
-    faqs: f.faqs.filter((x) => x.q.trim() || x.a.trim()).map((x) => ({ q: x.q.trim(), a: x.a.trim() })),
+    faqs: keep(f.faqs, blankRow).items.map((x) => ({ q: x.q.trim(), a: x.a.trim() })),
     whatsapp_numbers: f.whatsapp_numbers.map((n) => n.trim()).filter(Boolean),
     voice: f.voice,
     agent_name: f.agent_name.trim(),
@@ -92,7 +98,7 @@ export function toBody(f: Form): Settings {
     ...common,
     slot_min: Number(f.slot_min),
     doctors: f.doctors.map((d) => ({ ...(d.id ? { id: d.id } : {}), name: d.name.trim() })),
-    services: f.services.filter((x) => x.name.trim() || x.fee.trim()).map((x) => ({ name: x.name.trim(), fee: x.fee.trim() })),
+    services: keep(f.services, blankRow).items.map((x) => ({ name: x.name.trim(), fee: x.fee.trim() })),
     red_flags: f.red_flags.map((r) => r.trim()).filter(Boolean),
     emergency_instruction: f.emergency_instruction.trim(),
   };
@@ -103,11 +109,13 @@ export const isDirty = (f: Form, saved: Form) => JSON.stringify(toBody(f)) !== J
 
 /**
  * The API names fields by their path in the body ("doctors.0.name", "sessions"); the hours editor
- * from signup reads "business.hours.<i>". Map once so every input finds its message.
+ * from signup reads "business.hours.<i>". Map once so every input finds its message. `sent` is the
+ * form behind the body: toBody drops its blank rows, so the API's "faqs.0.q" may be the form's row 2.
  */
-export function formErrors(fields: Record<string, string>): Record<string, string> {
+export function formErrors(fields: Record<string, string>, sent: Form): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(fields)) {
+  const rows = { faqs: keep(sent.faqs, blankRow).map, services: keep(sent.services, blankRow).map };
+  for (const [k, v] of Object.entries(remapErrors(fields, rows))) {
     const m = /^sessions(?:\.(\d+))?/.exec(k);
     if (m) out[m[1] !== undefined ? `business.hours.${m[1]}` : "sessions"] = v;
     else out[k] = v;
@@ -124,6 +132,7 @@ export function check(f: Form): Record<string, string> {
   f.hours.forEach((h, i) => {
     if (!h.start || !h.end || h.start >= h.end) e[`business.hours.${i}`] = "The opening time must be before the closing time.";
   });
+  for (const [i, message] of Object.entries(overlapErrors(f.hours))) e[`business.hours.${i}`] ??= message;
   if (f.closed_weekdays.length === 7) e.closed_weekdays = "The business can't be closed every day.";
   f.faqs.forEach((x, i) => {
     if (x.q.trim() && !x.a.trim()) e[`faqs.${i}.a`] = "Write the answer, or remove this question.";

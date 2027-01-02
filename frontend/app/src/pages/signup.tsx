@@ -298,6 +298,7 @@ export function SignupPage() {
             publicId={done.public_id}
             template={template}
             agent={done.agent}
+            rejected={done.rejected ?? []}
           />
         </main>
       </>

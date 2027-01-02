@@ -203,6 +203,60 @@ describe("<SettingsPage>", () => {
     expect(await screen.findByText("Login page")).toBeTruthy();
   });
 
+  it("takes no typing while it saves, since the saved settings replace the form", async () => {
+    let answer: (r: Response) => void = () => {};
+    const fetchMock = mockApi(CLINIC);
+    const reply = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) =>
+      init?.method === "PUT" ? new Promise<Response>((done) => (answer = done)) : reply(input, init),
+    );
+    renderPage();
+    const address = await screen.findByLabelText("Address");
+    fireEvent.change(address, { target: { value: "2 Test Road" } });
+    expect(address.closest("[inert]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    await waitFor(() => expect(putBody(fetchMock)).toBeTruthy());
+    expect(address.closest("[inert]")).toBeTruthy();
+    answer(json(200, { saved: true, agent: "Your front desk is updated.", settings: putBody(fetchMock) }));
+    await waitFor(() => expect(address.closest("[inert]")).toBeNull());
+  });
+
+  it("won't save opening hours that overlap, and never suggests them", async () => {
+    const fetchMock = mockApi({ ...CLINIC, sessions: [["10:00", "18:00"]] });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Add another session/ }));
+    const opens = screen.getByLabelText("Session 2 opens at") as HTMLInputElement;
+    expect(opens.value).toBe(""); // 17:00 to 20:00 would overlap
+    fireEvent.change(opens, { target: { value: "17:30" } });
+    fireEvent.change(screen.getByLabelText("Session 2 closes at"), { target: { value: "20:00" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    expect(await screen.findByText("Opening hours overlap: one starts at 17:30, before 18:00.")).toBeTruthy();
+    expect(putBody(fetchMock)).toBeUndefined();
+  });
+
+  it("suggests the usual evening session when it fits", async () => {
+    mockApi(CLINIC); // 10:00 to 14:00
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Add another session/ }));
+    expect((screen.getByLabelText("Session 2 opens at") as HTMLInputElement).value).toBe("17:00");
+  });
+
+  it("puts the backend's message on the row it is about when an empty row above wasn't sent", async () => {
+    mockApi({ ...CLINIC, faqs: [] }, () =>
+      json(422, { detail: "Please fix the question.", code: "VALIDATION", fields: { "faqs.0.q": "The question is too short." } }),
+    );
+    renderPage();
+    const add = await screen.findByRole("button", { name: /Add a question/ });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    fireEvent.change(screen.getByLabelText("Question 2"), { target: { value: "?" } });
+    fireEvent.change(screen.getByLabelText("Answer 2"), { target: { value: "Yes." } });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    await screen.findByText("The question is too short.");
+    expect(screen.getByLabelText("Question 2").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText("Question 1").getAttribute("aria-invalid")).toBeNull();
+  });
+
   it("toggles a closed day", async () => {
     const fetchMock = mockApi(CLINIC);
     renderPage();
@@ -306,6 +360,22 @@ describe("custom instructions", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save instructions/ }));
     expect(await screen.findByText("Medicine advice is never allowed.")).toBeTruthy();
     expect(box.value).toBe("Paracetamol de do.");
+  });
+
+  it("takes no typing while it saves, since the saved lines replace the text", async () => {
+    let answer: (r: Response) => void = () => {};
+    const fetchMock = mockApi(CLINIC);
+    const reply = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) =>
+      init?.method === "PUT" ? new Promise<Response>((done) => (answer = done)) : reply(input, init),
+    );
+    renderPage();
+    const box = (await screen.findByLabelText("Agent ko aur kya batana hai?")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Line one." } });
+    fireEvent.click(screen.getByRole("button", { name: /Save instructions/ }));
+    await waitFor(() => expect(box.disabled).toBe(true));
+    answer(json(200, { accepted: ["Line one."], rejected: [], version_id: 1, agent: "Your front desk is updated." }));
+    await waitFor(() => expect(box.disabled).toBe(false));
   });
 
   it("won't save over the limit", async () => {
@@ -497,5 +567,51 @@ describe("catalogue (distributor)", () => {
     await waitFor(() => expect(updateBody).toBeTruthy());
     expect(updateBody).toEqual({ new_whatsapp: "98765 43211", password: "secret123" });
     expect(await screen.findByText("+919876543211")).toBeTruthy();
+  });
+
+  it("follows the changed number in the WhatsApp list, so the next save doesn't put the old one back", async () => {
+    let numbers = ["+919000000001", "+919000000002"];
+    const fetchMock = mockApi(CLINIC, undefined, {
+      "/api/settings": (init) =>
+        init?.method === "PUT"
+          ? json(200, { saved: true, agent: "Updated.", settings: JSON.parse(String(init.body)) })
+          : json(200, { settings: { ...CLINIC, whatsapp_numbers: numbers }, blocks: [], agentConfigured: true, owner_whatsapp: numbers[0] }),
+      "/api/settings/owner-whatsapp": () => {
+        numbers = ["+919000000003", "+919000000002"];
+        return json(200, { saved: true, owner_whatsapp: "+919000000003" });
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Change number" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/New WhatsApp number/), { target: { value: "90000 00003" } });
+    fireEvent.change(within(dialog).getByLabelText(/Your account password/), { target: { value: "secret123" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update number" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((screen.getByLabelText("WhatsApp number 1") as HTMLInputElement).value).toBe("90000 00003");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "2 Test Road" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    await waitFor(() => expect(putBody(fetchMock)).toBeTruthy());
+    expect(putBody(fetchMock).whatsapp_numbers).toEqual(["90000 00003", "90000 00002"]);
+  });
+
+  it("swaps the changed number in an unsaved list of numbers without losing the edits", async () => {
+    mockApi(CLINIC, undefined, {
+      "/api/settings": () => json(200, { settings: CLINIC, blocks: [], agentConfigured: true, owner_whatsapp: "+919000000001" }),
+      "/api/settings/owner-whatsapp": () => json(200, { saved: true, owner_whatsapp: "+919000000003" }),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Add a number/ }));
+    fireEvent.change(screen.getByLabelText("WhatsApp number 2"), { target: { value: "90000 00002" } });
+    fireEvent.click(screen.getByRole("button", { name: "Change number" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/New WhatsApp number/), { target: { value: "90000 00003" } });
+    fireEvent.change(within(dialog).getByLabelText(/Your account password/), { target: { value: "secret123" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update number" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((screen.getByLabelText("WhatsApp number 1") as HTMLInputElement).value).toBe("90000 00003");
+    expect((screen.getByLabelText("WhatsApp number 2") as HTMLInputElement).value).toBe("90000 00002");
   });
 });

@@ -91,6 +91,17 @@ describe("<Dashboard>", () => {
     expect(within(sources).getByText("By the AI on the phone")).toBeTruthy();
   });
 
+  it("has words for account and owner number changes too", async () => {
+    const features = [
+      { type: "profile_updated", count: 3 },
+      { type: "owner_whatsapp_changed", count: 2 },
+    ];
+    mockApi({ "/api/admin/overview?scope=real": () => json(200, { ...OVERVIEW, features }) });
+    renderDash();
+    expect(await screen.findByText("Account name or password changed")).toBeTruthy();
+    expect(screen.getByText("Owner's WhatsApp number changed")).toBeTruthy();
+  });
+
   it("switches the daily measure and can show it as a table", async () => {
     mockApi({ "/api/admin/overview?scope=real": () => json(200, OVERVIEW) });
     renderDash();

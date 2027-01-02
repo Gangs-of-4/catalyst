@@ -24,7 +24,7 @@ import { agentToast } from "@/features/settings/agent-toast";
 import { CatalogueSection } from "@/features/settings/catalogue";
 import { InstructionsSection } from "@/features/settings/instructions";
 import { LeaveSection } from "@/features/settings/leave";
-import { check, type Form, formErrors, isDirty, MAX_DOCTORS, SLOT_CHOICES, toBody, toForm } from "@/features/settings/model";
+import { check, type Form, formErrors, isDirty, MAX_DOCTORS, SLOT_CHOICES, swapNumber, toBody, toForm } from "@/features/settings/model";
 import { PairRows, TextRows } from "@/features/settings/rows";
 import { HoursEditor } from "@/features/signup/hours-editor";
 import { normalizeMobile } from "@/features/signup/model";
@@ -57,7 +57,7 @@ function UpdateOwnerWhatsappForm({
 }: {
   currentNumber: string;
   onClose: () => void;
-  onSaved: (newNumber: string) => void;
+  onSaved: (newNumber: string) => Promise<void>;
 }) {
   const [newNumber, setNewNumber] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -87,7 +87,7 @@ function UpdateOwnerWhatsappForm({
     try {
       const res = await updateOwnerWhatsapp(newNumber.trim(), password);
       toast.success("Owner WhatsApp number updated.");
-      onSaved(res.owner_whatsapp);
+      await onSaved(res.owner_whatsapp);
       onClose();
     } catch (err: unknown) {
       if (err instanceof ApiError) {
@@ -158,7 +158,7 @@ function UpdateOwnerWhatsappDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentNumber: string;
-  onSaved: (newNumber: string) => void;
+  onSaved: (newNumber: string) => Promise<void>;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -276,7 +276,7 @@ export function SettingsPage() {
         // Keep what was typed: the owner logs in again in a new tab and saves from here.
         showProblem("You've been logged out. Log in again in another tab, then save; nothing here is lost.");
       } else if (err instanceof ApiError) {
-        setErrors(formErrors(err.fields));
+        setErrors(formErrors(err.fields, form));
         showProblem(err.detail);
       } else {
         showProblem("Couldn't save your settings. Please try again.");
@@ -284,6 +284,20 @@ export function SettingsPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  /**
+   * The backend changes the owner's number in the list of WhatsApp numbers too. The form must follow
+   * before the dialog closes, or its next Save would put the old number back.
+   */
+  async function onOwnerWhatsappChanged(newNumber: string) {
+    const swap = (f: Form | null) => f && swapNumber(f, ownerWhatsapp, newNumber);
+    const fresh = await getSettings().then((r) => toForm(r.settings), () => null);
+    const edited = JSON.stringify(form?.whatsapp_numbers) !== JSON.stringify(saved?.whatsapp_numbers);
+    const take = (f: Form | null) => (f && fresh ? { ...f, whatsapp_numbers: fresh.whatsapp_numbers } : swap(f));
+    setSaved(take);
+    setForm(edited ? swap : take);
+    setOwnerWhatsapp(newNumber);
   }
 
   const header = (
@@ -356,7 +370,11 @@ export function SettingsPage() {
   return (
     <>
       {header}
-      <main className={cn("mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-6 sm:px-6 sm:pt-8", dirty ? "pb-32" : "pb-12")}>
+      {/* Inert while saving: the saved settings replace the form, so nothing typed meanwhile may be lost. */}
+      <main
+        inert={saving}
+        className={cn("mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-6 sm:px-6 sm:pt-8", dirty ? "pb-32" : "pb-12", saving && "opacity-60")}
+      >
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold leading-tight tracking-tight">Settings</h1>
           <p className="text-sm text-muted-foreground">Your front desk says only what&apos;s here. Saving updates it straight away.</p>
@@ -593,7 +611,7 @@ export function SettingsPage() {
         open={ownerWhatsappOpen}
         onOpenChange={setOwnerWhatsappOpen}
         currentNumber={ownerWhatsapp}
-        onSaved={(newNum) => setOwnerWhatsapp(newNum)}
+        onSaved={onOwnerWhatsappChanged}
       />
 
       {dirty && (

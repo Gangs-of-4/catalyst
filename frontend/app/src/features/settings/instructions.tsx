@@ -1,7 +1,8 @@
-import { Loader2, RotateCcw, TriangleAlert } from "lucide-react";
+import { Loader2, RotateCcw } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 
+import { RejectedLines } from "@/components/rejected-lines";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { ApiError } from "@/lib/api";
@@ -112,6 +113,7 @@ export function InstructionsSection({ onAuthError, onDirtyChange }: Props) {
           id={id}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          disabled={busy !== null} // the saved lines replace this text, so nothing typed meanwhile may be lost
           aria-describedby={`${id}-hint ${id}-count`}
           aria-invalid={over || error ? true : undefined}
           className="min-h-28"
@@ -121,21 +123,7 @@ export function InstructionsSection({ onAuthError, onDirtyChange }: Props) {
         </p>
       </div>
 
-      {rejected.length > 0 && (
-        <div role="alert" className="flex flex-col gap-2 rounded-lg border border-live/40 bg-live-soft px-3 py-2.5 text-sm text-live-text">
-          <p className="flex items-center gap-1.5 font-semibold">
-            <TriangleAlert aria-hidden className="size-4" /> {rejected.length === 1 ? "This line wasn't saved" : "These lines weren't saved"}
-          </p>
-          <ul className="flex flex-col gap-1.5">
-            {rejected.map((r, i) => (
-              <li key={i}>
-                <span className="font-medium">&ldquo;{r.line}&rdquo;</span>
-                <span className="block text-[13px]">{r.reason}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <RejectedLines lines={rejected} />
       {error && (
         <p role="alert" className="text-sm font-medium text-destructive">
           {error}

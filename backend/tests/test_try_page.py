@@ -6,6 +6,7 @@ import pytest
 from conftest import APP_HEADERS, FIXED_NOW
 from fastapi.testclient import TestClient
 
+from src.api import try_page
 from src.core import config, db, tenancy
 from src.main import app
 
@@ -124,6 +125,27 @@ def test_overall_daily_cap_counts_every_business(client, isolated):
         assert client.post(f"/api/try/{public_id}/start").status_code == 200
     assert client.post(f"/api/try/{pid}/start").status_code == 429
     assert client.post(f"/api/try/{DEMO}/start").status_code == 429
+
+
+def test_calls_started_at_the_same_moment_cant_pass_the_cap(client, isolated, monkeypatch):
+    """The second call starts right after the first one's check, before the first has its answer."""
+    env(isolated, VAPI_PUBLIC_KEY="pk", VAPI_ASSISTANT_ID="asst-demo", CALLS_PER_BUSINESS_PER_DAY=1)
+    count, second = try_page._calls_today, []
+
+    def count_then_second(conn, tenant_id):
+        n = count(conn, tenant_id)
+        if not second:
+            second.append(None)
+            second[0] = client.post(f"/api/try/{DEMO}/start").status_code
+        return n
+
+    monkeypatch.setattr(try_page, "_calls_today", count_then_second)
+    first = client.post(f"/api/try/{DEMO}/start").status_code
+    assert sorted([first, *second]) == [200, 429]
+    conn = db.connect_unchecked()
+    saved = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'web_call_started'").fetchone()
+    assert saved[0] == 1  # the refused call isn't counted
+    conn.close()
 
 
 def test_caps_reset_the_next_day(client, isolated, monkeypatch):

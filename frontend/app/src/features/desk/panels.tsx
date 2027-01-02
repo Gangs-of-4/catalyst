@@ -28,6 +28,10 @@ const OUTCOME: Record<string, string> = {
 };
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+const dayAndClock = (iso: string) =>
+  new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+/** Inbox items stay until they're done, so one from an earlier day says which day. */
+const since = (iso: string) => (new Date(iso).toDateString() === new Date().toDateString() ? clock(iso) : dayAndClock(iso));
 
 function kindLabel(it: InboxItem) {
   if (it.kind === "escalation") return "Needs a doctor";
@@ -48,7 +52,7 @@ export function InboxPanel({ items, onDone, doneId }: { items: InboxItem[]; onDo
           <li key={it.id} className={cn("flex flex-col gap-2 rounded-lg border p-3", urgent && "border-destructive/40 bg-destructive-soft")}>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={urgent ? "destructive" : "neutral"}>{kindLabel(it)}</Badge>
-              <span className="text-[13px] text-muted-foreground">{clock(it.created_at)}</span>
+              <span className="text-[13px] text-muted-foreground">{since(it.created_at)}</span>
             </div>
             <div className="text-sm">
               <span className="font-semibold">{it.name || "No name"}</span>
@@ -85,7 +89,7 @@ export function CallsPanel({ calls }: { calls: Call[] }) {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-semibold">{c.outcome ? (OUTCOME[c.outcome] ?? c.outcome) : "In progress"}</span>
             <span className="text-[13px] text-muted-foreground">
-              {new Date(c.started_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+              {dayAndClock(c.started_at)}
             </span>
           </div>
           {Boolean(c.safety_review) && (

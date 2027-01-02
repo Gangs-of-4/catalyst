@@ -3,7 +3,14 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-import { type FieldErrors, type Hours, MAX_HOURS_ROWS } from "./model";
+import { type FieldErrors, type Hours, MAX_HOURS_ROWS, overlapErrors } from "./model";
+
+const EVENING: Hours = { start: "17:00", end: "20:00" };
+/** The usual evening session when it fits, otherwise empty times to fill in. */
+const nextSession = (hours: Hours[]): Hours => {
+  const count = (list: Hours[]) => Object.keys(overlapErrors(list)).length;
+  return count([...hours, EVENING]) > count(hours) ? { start: "", end: "" } : EVENING;
+};
 
 type HoursEditorProps = {
   value: Hours[];
@@ -67,7 +74,7 @@ export function HoursEditor({ value, onChange, errors }: HoursEditorProps) {
           variant="ghost"
           size="sm"
           className="self-start px-2"
-          onClick={() => onChange([...value, { start: "17:00", end: "20:00" }])}
+          onClick={() => onChange([...value, nextSession(value)])}
         >
           <Plus /> Add another session
         </Button>

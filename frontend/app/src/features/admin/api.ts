@@ -147,6 +147,8 @@ export const FEATURE_WORDS: Record<string, string> = {
   call_ended: "Calls answered by the AI",
   wa_command: "WhatsApp commands",
   settings_saved: "Settings saved",
+  owner_whatsapp_changed: "Owner's WhatsApp number changed",
+  profile_updated: "Account name or password changed",
   instructions_saved: "Own instructions saved",
   catalog_updated: "Catalogue updated",
   feedback_sent: "Feedback sent",

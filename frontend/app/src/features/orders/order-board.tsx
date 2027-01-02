@@ -14,7 +14,7 @@ import { ApiError } from "@/lib/api";
 import type { Me } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
-import { formatInr, getCatalog, getOrders, type Order, type OrderStatus, type Product, setOrderStatus } from "./api";
+import { formatInr, getCatalog, getOrders, type Order, type OrderPage, type OrderStatus, PAGE, type Product, setOrderStatus } from "./api";
 import { type Draft, draftIsEmpty, draftTotal, emptyDraft } from "./draft";
 import { OrderCard } from "./order-card";
 import { OrderForm } from "./order-form";
@@ -42,15 +42,31 @@ const STEP_DONE: Partial<Record<OrderStatus, string>> = {
 const istDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
 /**
+ * The orders on screen once the newest page arrives. New orders push others off that page: those stay,
+ * below it. When nothing overlaps (the tab slept through a whole page of orders) there may be a gap in
+ * between, so start again from the page; "Show older orders" gets the rest.
+ */
+function withNewest(held: OrderPage | null, page: OrderPage): OrderPage {
+  const ids = new Set(page.orders.map((o) => o.id));
+  const rest = held?.orders.filter((o) => !ids.has(o.id)) ?? [];
+  if (!held || rest.length === held.orders.length) return page;
+  return { orders: [...page.orders, ...rest], next_before_id: held.next_before_id };
+}
+
+/** The same orders, each replaced by its fresh copy if there is one. */
+const withFresh = (held: OrderPage | null, fresh: Order[]): OrderPage | null => {
+  const byId = new Map(fresh.map((o) => [o.id, o]));
+  return held && { ...held, orders: held.orders.map((o) => byId.get(o.id) ?? o) };
+};
+
+/**
  * The wholesale desk (phase2-plan §6 order board): orders as cards, newest first, one button to move
  * each to its next status, the add-order form, the inbox and calls. Phones: the form opens from a
  * button pinned to the bottom; wide screens: it sits in the right column.
  */
 export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.ReactNode; onAuthError: (err: unknown) => boolean }) {
   const wide = useMediaQuery("(min-width: 1024px)");
-  const [orders, setOrders] = React.useState<Order[] | null>(null);
-  const [older, setOlder] = React.useState<Order[]>([]);
-  const [nextBefore, setNextBefore] = React.useState<number | null>(null);
+  const [held, setHeld] = React.useState<OrderPage | null>(null); // every order loaded so far, newest first
   const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [filter, setFilter] = React.useState<Filter>("open");
@@ -66,22 +82,39 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
   const side = useDeskSide(onAuthError);
   const { loadSide } = side;
 
-  const ordersRef = React.useRef(orders);
+  const heldRef = React.useRef(held);
   React.useEffect(() => {
-    ordersRef.current = orders;
+    heldRef.current = held;
   });
 
   const loadOrders = React.useCallback(
     async (signal?: AbortSignal) => {
       try {
         const page = await getOrders(null, signal);
-        setOrders(page.orders);
-        // Only the first time: later polls keep the "show older" position the owner reached.
-        if (ordersRef.current === null) setNextBefore(page.next_before_id);
+        setHeld((h) => withNewest(h, page));
         setLoadError(null);
       } catch (err) {
         if (isAbort(err) || onAuthError(err)) return;
-        if (ordersRef.current === null) setLoadError(err instanceof ApiError ? err.detail : "We couldn't load your orders.");
+        if (heldRef.current === null) setLoadError(err instanceof ApiError ? err.detail : "We couldn't load your orders.");
+      }
+    },
+    [onAuthError],
+  );
+
+  /** Orders below the newest page change too (confirmed from WhatsApp, another phone at the desk). */
+  const refreshOlder = React.useCallback(
+    async (signal?: AbortSignal) => {
+      const now = heldRef.current?.orders ?? [];
+      const last = now.at(-1)?.id ?? 0;
+      let before = now[PAGE - 1]?.id ?? null;
+      try {
+        while (before && before > last) {
+          const page: OrderPage = await getOrders(before, signal);
+          setHeld((h) => withFresh(h, page.orders));
+          before = page.next_before_id;
+        }
+      } catch (err) {
+        if (!isAbort(err)) onAuthError(err); // otherwise the next round tries again
       }
     },
     [onAuthError],
@@ -112,6 +145,7 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
 
   // The catalogue (names, rates, stock) changes rarely: load it now and again every minute.
   usePolling(loadCatalog, 60_000);
+  usePolling(refreshOlder, 60_000, cancelling === null);
 
   React.useEffect(() => {
     const onBack = () => {
@@ -127,15 +161,13 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
     setSavingId(o.id);
     try {
       const fresh = await setOrderStatus(o.id, to);
-      // Patch the saved order into both lists: polling refreshes only the first page, so an order
-      // loaded with "Show older orders" would otherwise keep its old status and next steps.
-      const patch = (list: Order[]) => list.map((x) => (x.id === fresh.id ? fresh : x));
-      setOrders((list) => (list ? patch(list) : list));
-      setOlder(patch);
+      // The 5-second poll refreshes only the newest page, so an older order needs its new status here.
+      setHeld((h) => withFresh(h, [fresh]));
       toast.success(`Order #${o.number} ${STEP_DONE[to] ?? "updated"}.`);
       return true;
     } catch (err) {
       if (!onAuthError(err)) toast.error(err instanceof ApiError ? err.detail : "Couldn't save that. Please try again.");
+      void refreshOlder(); // someone else may have moved it
       return false;
     } finally {
       setSavingId(null);
@@ -144,12 +176,13 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
   }
 
   async function loadMore() {
-    if (!nextBefore) return;
+    const before = held?.next_before_id;
+    if (!before) return;
     setLoadingOlder(true);
     try {
-      const page = await getOrders(nextBefore);
-      setOlder((prev) => [...prev, ...page.orders]);
-      setNextBefore(page.next_before_id);
+      const page = await getOrders(before);
+      // Unless the board started again from the newest page meanwhile.
+      setHeld((h) => (h?.next_before_id === before ? { ...page, orders: [...h.orders, ...page.orders] } : h));
     } catch (err) {
       if (!onAuthError(err)) toast.error(err instanceof ApiError ? err.detail : "Couldn't load older orders.");
     } finally {
@@ -180,7 +213,7 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
     />
   );
 
-  if (loadError && orders === null) {
+  if (loadError && held === null) {
     return (
       <>
         {header}
@@ -200,7 +233,7 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
     );
   }
 
-  if (orders === null) {
+  if (held === null) {
     return (
       <>
         {header}
@@ -213,9 +246,7 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
     );
   }
 
-  // Older pages may repeat an order the first page now holds (new orders pushed it down): first page wins.
-  const seen = new Set(orders.map((o) => o.id));
-  const all = [...orders, ...older.filter((o) => !seen.has(o.id))];
+  const all = held.orders;
   const active = FILTERS.find((f) => f.id === filter)!;
   const shown = all.filter((o) => active.test(o.status));
   const today = istDay(new Date().toISOString());
@@ -251,6 +282,11 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
               <dd className="truncate text-lg font-semibold tabular-nums">{formatInr(counts.todayValue)}</dd>
             </div>
           </dl>
+          {held.next_before_id && (
+            <p className="text-[13px] text-muted-foreground">
+              Numbers here count the newest {all.length} orders. Show older orders to count more.
+            </p>
+          )}
 
           <UrgentBanner count={side.urgent} />
 
@@ -289,7 +325,7 @@ export function OrderBoard({ me, header, onAuthError }: { me: Me; header: React.
             </ul>
           )}
 
-          {nextBefore && (
+          {held.next_before_id && (
             <Button variant="outline" className="w-fit self-center" onClick={() => void loadMore()} disabled={loadingOlder}>
               {loadingOlder && <Loader2 aria-hidden className="animate-spin" />} Show older orders
             </Button>
