@@ -18,6 +18,7 @@ from .api import (
     errors,
     feedback,
     instructions,
+    internal,
     onboarding,
     orders,
     public,
@@ -105,6 +106,7 @@ app.include_router(activity.router)
 app.include_router(desk.router)
 app.include_router(whatsapp.router)
 app.include_router(setup.router)
+app.include_router(internal.router)
 
 
 errors.install(app)

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import worker, { backendOrigin, isForwarded } from "./worker.js";
+import worker, { backendOrigin, isForwarded, tick } from "./worker.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -67,4 +67,56 @@ test("a missing backend URL or an unreachable backend gives a JSON error the app
   res = await worker.fetch(new Request("https://site.example/api/me"), env);
   assert.equal(res.status, 502);
   assert.equal((await res.json()).code, "BACKEND_UNREACHABLE");
+});
+
+const SECRET = "s".repeat(40);
+
+test("the tick posts to the backend with the shared secret", async () => {
+  let seen;
+  const fake = async (url, init) => {
+    seen = { url, method: init.method, secret: init.headers["X-Tick-Secret"] };
+    return new Response("{}", { status: 200 });
+  };
+  const r = await tick({ BACKEND_URL: "https://backend.example.com/", TICK_SECRET: ` ${SECRET} ` }, fake);
+  assert.deepEqual(r, { ok: true, why: "" });
+  assert.deepEqual(seen, { url: "https://backend.example.com/api/internal/tick", method: "POST", secret: SECRET });
+});
+
+test("no tick without a backend or a long enough secret", async () => {
+  const fake = async () => assert.fail("must not call the backend");
+  assert.deepEqual(await tick({ BACKEND_URL: "https://backend.example.com", TICK_SECRET: "short" }, fake), {
+    ok: false,
+    why: "not configured",
+  });
+  assert.deepEqual(await tick({ BACKEND_URL: "http://backend.example.com", TICK_SECRET: SECRET }, fake), {
+    ok: false,
+    why: "not configured",
+  });
+});
+
+test("a refused or unreachable tick is reported, never thrown", async () => {
+  const env2 = { BACKEND_URL: "https://backend.example.com", TICK_SECRET: SECRET };
+  assert.deepEqual(await tick(env2, async () => new Response("", { status: 401 })), { ok: false, why: "HTTP 401" });
+  const down = async () => {
+    throw new TypeError("fetch failed");
+  };
+  assert.deepEqual(await tick(env2, down), { ok: false, why: "TypeError" });
+});
+
+test("the cron handler hands the tick to waitUntil and logs a failure", async () => {
+  const waited = [];
+  const errors = [];
+  const realError = console.error;
+  console.error = (m) => errors.push(m);
+  globalThis.fetch = async () => new Response("", { status: 503 });
+  try {
+    await worker.scheduled({}, { BACKEND_URL: "https://backend.example.com", TICK_SECRET: SECRET }, {
+      waitUntil: (p) => waited.push(p),
+    });
+    await Promise.all(waited);
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(waited.length, 1);
+  assert.deepEqual(errors, ["tick failed: HTTP 503"]);
 });
