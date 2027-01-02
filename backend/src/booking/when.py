@@ -10,6 +10,8 @@ _DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 # Devanagari matras are not \w in Python, so word edges are spelled out.
 _L = r"(?<![\wऀ-ॿ])"
 _R = r"(?![\wऀ-ॿ])"
+_YEAR = r"(?:\s*(20\d{2})\b)?"
+_BAJE = ("baje", "bje", "बजे", "o'clock", "bajkar")
 
 WEEKDAYS = [  # index = date.weekday()
     ["monday", "mon", "somvar", "somvaar", "somwar", "सोमवार"],
@@ -133,7 +135,12 @@ FRACTIONS = {  # (minutes, hour offset)
     "paune": (45, -1),
     "pone": (45, -1),
     "पौने": (45, -1),
+    "half past": (30, 0),
+    "quarter past": (15, 0),
+    "quarter to": (45, -1),
 }
+NOT = r"(?:nahi|nahin|nai|not|नहीं|नही)"
+RECENT_DAYS = 60  # "26 October" said on the 27th is a mistake to check, not next year
 SPECIAL = {"dedh": "01:30", "डेढ़": "01:30", "dhai": "02:30", "dhaai": "02:30", "ढाई": "02:30"}
 
 
@@ -156,19 +163,32 @@ def parse_date(text: str | None, today: date) -> date | None:
             return date(int(m[1]), int(m[2]), int(m[3]))
         except ValueError:
             return None
+    # "aaj nahi kal": the day right after "nahi" is the one meant. "kal nahi aaungi" stays tomorrow.
+    m = re.search(_L + NOT + r"\s+(\S+)(?:\s+(\S+))?", t)
+    if m:
+        meant = parse_date(m[1], today) or (
+            parse_date(f"{m[1]} {m[2]}", today) if m[2] and m[1][0].isdigit() else None
+        )
+        if meant:
+            return meant
+    later = _days_later(t)
     for offset, words in RELATIVE:
         if any(_has(t, w) for w in words):
-            return today + timedelta(days=offset)
+            return today + timedelta(days=offset + (later or 0))
+    if later:
+        return today + timedelta(days=later)
     m = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", t)
     if m:
         return _dm(int(m[1]), int(m[2]), m[3], today)
     for i, names in enumerate(MONTHS):
         for name in names:
             m = re.search(
-                r"(\d{1,2})(?:st|nd|rd|th)?\s*" + _L + re.escape(name) + _R, t
-            ) or re.search(_L + re.escape(name) + _R + r"\s*(\d{1,2})(?:st|nd|rd|th)?\b", t)
+                r"(\d{1,2})(?:st|nd|rd|th)?\s*" + _L + re.escape(name) + _R + _YEAR, t
+            ) or re.search(
+                _L + re.escape(name) + _R + r"\s*(\d{1,2})(?:st|nd|rd|th)?\b" + _YEAR, t
+            )
             if m:
-                return _dm(int(m[1]), i + 1, None, today)
+                return _dm(int(m[1]), i + 1, m[2], today)
     for i, names in enumerate(WEEKDAYS):
         if any(_has(t, n) for n in names):
             ahead = (i - today.weekday()) % 7
@@ -178,22 +198,47 @@ def parse_date(text: str | None, today: date) -> date | None:
     return None
 
 
+def _days_later(t: str) -> int | None:
+    """'3 din baad', 'after two days' -> how many days."""
+    for pattern in (
+        r"(\S+)\s+(?:din|dino|dinon|day|days|दिन|दिनों)\s+(?:baad|bad|later|बाद)" + _R,
+        _L + r"(?:after|in)\s+(\S+)\s+days?" + _R,
+    ):
+        m = re.search(pattern, t)
+        if m:
+            n = int(m[1]) if re.fullmatch(r"\d{1,2}", m[1]) else NUMBER_WORDS.get(m[1])
+            if n:
+                return n
+    return None
+
+
 def _dm(day: int, month: int, year: str | None, today: date) -> date | None:
-    try:
-        if year:
-            y = int(year)
-            return date(y + 2000 if y < 100 else y, month, day)
-        d = date(today.year, month, day)
-        return d if d >= today else date(today.year + 1, month, day)
-    except ValueError:
-        return None
+    if year:
+        years = [int(year) + 2000 if int(year) < 100 else int(year)]
+    else:
+        years = [today.year - 1, today.year, today.year + 1]
+    oldest = today - timedelta(days=RECENT_DAYS)
+    for y in years:
+        try:
+            d = date(y, month, day)
+        except ValueError:  # 31/02, or 29 Feb in most years
+            continue
+        if year or d >= oldest:
+            return d
+    return None
 
 
 def parse_time(text: str | None) -> str | None:
     """Resolve a clock time to 'HH:MM'. A bare hour from 1 to 7 is PM."""
     if not text:
         return None
-    t = _norm(text)
+    t = re.sub(r"\b\d{4}-\d{2}-\d{2}t?", " ", _norm(text))  # an ISO date in front of the time
+    t = re.sub(_L + r"(baj|बज)\s*(kar|ke|कर|के)" + _R, "bajkar", t)
+    # "5 bajkar 30 minute"
+    t = re.sub(r"\b(\d{1,2}) bajkar (\d{1,2})\b", lambda m: f"{m[1]}:{m[2]:0>2}", t)
+    t = re.sub(r"\b(\d{1,2}) (00|15|30|45)\b", r"\1:\2", t)  # "5 30"
+    if _has(t, "bajkar") and any(_has(t, w) for w in ("minute", "minat", "मिनट")):
+        return None  # minutes we can't read: ask, never round them away
     for word, hhmm in SPECIAL.items():
         if _has(t, word):
             h, mnt = map(int, hhmm.split(":"))
@@ -214,12 +259,14 @@ def parse_time(text: str | None) -> str | None:
     m = re.search(r"\b(\d{1,2})\b", t)
     if m:
         hour = int(m[1])
-    elif _period(t) or any(_has(t, w) for w in (*FRACTIONS, "baje", "bje", "बजे", "o'clock")):
+    elif _period(t) or any(_has(t, w) for w in (*FRACTIONS, *_BAJE)):
         # Number words only count next to a time cue, so "book kar do" is not 2 o'clock.
-        for word, n in NUMBER_WORDS.items():
-            if _has(t, word):
-                hour = n
-                break
+        # The one right before "baje", else the first said: "paanch baje ka kar do" is 5, not 2.
+        words = t.split()
+        said = [(i, NUMBER_WORDS[w]) for i, w in enumerate(words) if w in NUMBER_WORDS]
+        cue = [n for i, n in said if words[i + 1 : i + 2] and words[i + 1] in _BAJE]
+        if said:
+            hour = cue[0] if cue else said[0][1]
     if hour is None or not 0 <= hour <= 23:
         return None
     mnt = 0

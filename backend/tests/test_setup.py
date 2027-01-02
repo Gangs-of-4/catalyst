@@ -147,3 +147,72 @@ def test_owner_whatsapp_update(client):
     # Reflected in get_settings
     settings = client.get("/api/settings").json()
     assert settings["owner_whatsapp"] == "+919876543211"
+
+
+def test_the_old_owner_phone_loses_alerts_and_commands(client, conn):
+    from src.channels.whatsapp import alerts
+    from src.core import settings as cs
+    from src.core import tenancy
+
+    def change(number):
+        body = {"new_whatsapp": number, "password": "demo-pass-123"}
+        assert client.post("/api/settings/owner-whatsapp", json=body).status_code == 200
+
+    change("9000000201")
+    body = {**current(client), "whatsapp_numbers": ["9000000201", "9000000209"]}
+    assert client.put("/api/settings", json=body).status_code == 200
+    change("9000000202")
+    assert alerts.recipients(conn, cs.load(conn)) == ["+919000000202", "+919000000209"]
+    assert tenancy.for_sender(conn, "+919000000201") is None
+    assert tenancy.for_sender(conn, "+919000000202") == conn.tid
+    assert client.get("/api/settings").json()["settings"]["whatsapp_numbers"] == [
+        "+919000000202",
+        "+919000000209",
+    ]
+
+
+def test_the_owner_gets_alerts_even_if_not_listed(client, conn):
+    from src.channels.whatsapp import alerts
+    from src.core import settings as cs
+
+    body = {"new_whatsapp": "9000000202", "password": "demo-pass-123"}
+    client.post("/api/settings/owner-whatsapp", json=body)
+    client.put("/api/settings", json={**current(client), "whatsapp_numbers": []})
+    assert alerts.recipients(conn, cs.load(conn)) == ["+919000000202"]
+
+
+def test_overlapping_opening_hours_are_refused(client):
+    overlap = {**current(client), "sessions": [["10:00", "18:00"], ["17:15", "20:00"]]}
+    r = client.put("/api/settings", json=overlap)
+    assert r.status_code == 422 and "overlap" in r.json()["detail"]
+    touching = {**current(client), "sessions": [["14:00", "20:00"], ["10:00", "14:00"]]}
+    assert client.put("/api/settings", json=touching).status_code == 200
+
+
+def test_changing_the_slot_length_remembers_the_old_one(client):
+    before = current(client)["slot_min"]
+    client.put("/api/settings", json={**current(client), "slot_min": before})
+    assert "slot_changes" not in client.get("/api/settings").json()["settings"]
+    client.put("/api/settings", json={**current(client), "slot_min": before * 2})
+    ((_, old),) = client.get("/api/settings").json()["settings"]["slot_changes"]
+    assert old == before
+
+
+def test_a_doctor_with_a_waiting_patient_cant_be_removed(client, conn):
+    from src.booking import service as bk
+    from src.core import config
+    from src.core import settings as cs
+
+    more = [*current(client)["doctors"], {"name": "Dr. Third"}]
+    assert client.put("/api/settings", json={**current(client), "doctors": more}).status_code == 200
+    s, today = cs.load(conn), config.now().date()
+    gone = s["doctors"][-1]["id"]
+    free = bk.free_slots(conn, s, today, gone)[0].time
+    bid = bk.book(conn, s, gone, today, free, "A", None, "walk_in")
+    bk.set_status(conn, bid, "arrived")
+    fewer = {**current(client), "doctors": current(client)["doctors"][:-1]}
+    assert client.put("/api/settings", json=fewer).status_code == 422
+    bk.set_status(conn, bid, "done")
+    assert client.put("/api/settings", json=fewer).status_code == 200
+    day = client.get("/api/desk/day", params={"date": today.isoformat()}).json()
+    assert [b["id"] for b in day["stray"]] == [bid], "the past visit still shows"

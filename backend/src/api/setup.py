@@ -3,6 +3,7 @@ re-syncs only that business's voice agent and reports the result."""
 
 import re
 from datetime import date
+from itertools import pairwise
 
 from fastapi import APIRouter, Body, Depends
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -60,7 +61,11 @@ class BusinessSettingsIn(BaseModel):
                 raise ValueError(
                     f"Opening hours '{start}-{end}' must look like 10:00-14:00, start before end."
                 )
-        return sorted(v)
+        v = sorted(v)
+        for (_, end), (start, _) in pairwise(v):
+            if start < end:  # overlapping sessions would offer overlapping appointments
+                raise ValueError(f"Opening hours overlap: one starts at {start}, before {end}.")
+        return v
 
     @field_validator("closed_weekdays")
     @classmethod
@@ -229,7 +234,7 @@ def save_settings(raw: dict = Body(...), conn: db.Conn = Depends(get_user_conn))
     for gone in old_ids - taken:
         n = conn.execute(
             "SELECT COUNT(*) FROM bookings WHERE tenant_id = ? AND resource_id = ? AND date >= ?"
-            " AND status = 'booked'",
+            " AND status IN ('booked', 'arrived')",
             (conn.tid, gone, today),
         ).fetchone()[0]
         if n:
@@ -238,6 +243,8 @@ def save_settings(raw: dict = Body(...), conn: db.Conn = Depends(get_user_conn))
                 "VALIDATION",
                 f"{cs.doctor_name(s, gone)} has {n} upcoming booking(s). Move or cancel them before removing the doctor.",
             )
+    if s["slot_min"] != body.slot_min:  # bookings made until now keep the length they were made with
+        s["slot_changes"] = [*s.get("slot_changes", []), [db.stamp(), s["slot_min"]]]
     s.update(body.model_dump(exclude={"doctors"}))
     s["doctors"] = doctors
     s["sessions"] = [list(x) for x in body.sessions]

@@ -4,6 +4,8 @@ The template section of the form is chosen by the template's `modules` in vertic
 its name, so a new template with the same modules needs no code here.
 """
 
+from itertools import pairwise
+
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
@@ -71,7 +73,11 @@ class BusinessIn(BaseModel):
                 raise ValueError(
                     f"Opening hours '{start}-{end}' must look like 10:00-14:00, start before end."
                 )
-        return sorted(v)
+        v = sorted(v)
+        for (_, end), (start, _) in pairwise(v):
+            if start < end:  # overlapping sessions would offer overlapping appointments
+                raise ValueError(f"Opening hours overlap: one starts at {start}, before {end}.")
+        return v
 
     @field_validator("closed_weekdays")
     @classmethod

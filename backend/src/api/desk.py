@@ -31,7 +31,7 @@ def meta(conn: db.Conn = Depends(get_user_conn)) -> dict:
         "clinic": s["name"],
         "city": s.get("city", ""),
         "twilio": twilio_whatsapp.configured(),
-        "whatsappNumbers": len(alerts.recipients(s)),
+        "whatsappNumbers": len(alerts.recipients(conn, s)),
         "today": config.now().date().isoformat(),
     }
 
@@ -156,12 +156,12 @@ def send_summary(conn: db.Conn = Depends(get_user_conn)) -> dict:
     s = cs.load(conn)
     today = config.now().date()
     text = summary.summary_text(s["name"], today, summary.day_stats(conn, today))
-    if not alerts.recipients(s):
+    if not alerts.recipients(conn, s):
         return {
             "sent": 0,
             "text": text,
             "note": "No WhatsApp numbers in settings. Add them on the settings page.",
         }
-    sent = alerts.broadcast(s, text)
+    sent = alerts.broadcast(conn, s, text)
     note = None if sent else "Twilio isn't configured or the send failed; check the server log."
     return {"sent": sent, "text": text, "note": note}

@@ -121,7 +121,7 @@ Two pieces, both in `backend/src/safety/`, both in code (not just prompt). **Nei
 The model is generic: resources, services, availability rules, blocks and bookings (ADR-0033). The schema is in `contracts.md` §3.
 
 - Every booking has a `source`: `phone`, `whatsapp` or `walk_in`.
-- A Postgres exclusion constraint on `(tenant_id, resource_id, time range)` makes overlapping active bookings impossible from any channel. *Today* this is a unique index on the slot start (`bookings_slot_lock`), which is enough while all slots have the same length (ADR-0035).
+- A Postgres exclusion constraint on `(tenant_id, resource_id, time range)` makes overlapping active bookings impossible from any channel. *Today* this is a unique index on the slot start (`bookings_slot_lock`), which is enough while all slots have the same length (ADR-0035). When the owner changes the slot length, bookings already made keep theirs (`settings.slot_changes`), and a slot any of them overlaps is not offered.
 - Cancelling or moving a booking frees the slot immediately.
 - No table or column is named after a clinic-only concept.
 

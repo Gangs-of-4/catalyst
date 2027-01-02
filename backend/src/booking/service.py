@@ -13,6 +13,7 @@ STATUSES = ("booked", "arrived", "no_show", "done", "cancelled")
 ACTIVE = ("booked", "arrived", "done")  # occupy the slot; cancelled and no_show free it
 SOURCES = ("phone", "whatsapp", "walk_in")
 SEARCH_DAYS = 7
+LATE_GRACE_MIN = 60  # a caller running this late can still move or cancel today's appointment
 
 
 class BookingError(Exception):
@@ -47,7 +48,29 @@ def session_times(s: dict) -> list[str]:
         while t + step <= _minutes(end):
             out.append(_hhmm(t))
             t += step
-    return out
+    return sorted(set(out))
+
+
+def _length(s: dict, booking) -> int:
+    """A booking's minutes: the slot length when it was made. Settings keep each earlier length with
+    the moment it was changed (`slot_changes`)."""
+    for changed_at, old in s.get("slot_changes", []):
+        if booking["created_at"] <= changed_at:
+            return int(old)
+    return int(s["slot_min"])
+
+
+def _overlaps(s: dict, bookings, resource_id: str, time: str) -> bool:
+    """Whether an active booking of this doctor covers any part of the slot at `time`. Equal starts
+    aren't enough once the slot length has changed."""
+    t0 = _minutes(time)
+    t1 = t0 + int(s["slot_min"])
+    return any(
+        b["resource_id"] == resource_id
+        and _minutes(b["time"]) < t1
+        and t0 < _minutes(b["time"]) + _length(s, b)
+        for b in bookings
+    )
 
 
 def is_closed(s: dict, d: date) -> bool:
@@ -81,6 +104,7 @@ def day_grid(conn: db.Conn, s: dict, d: date) -> dict:
         (conn.tid, d.isoformat()),
     ).fetchall()
     closed = is_closed(s, d)
+    active_rows = [r for r in rows if r["status"] in ACTIVE]
     columns = []
     for doc in s["doctors"]:
         slots = []
@@ -95,6 +119,8 @@ def day_grid(conn: db.Conn, s: dict, d: date) -> dict:
                 state = "blocked"
             elif past:
                 state = "past"
+            elif _overlaps(s, active_rows, doc["id"], t):  # a booking made with another slot length
+                state = "blocked"
             else:
                 state = "free"
             slots.append(
@@ -107,9 +133,11 @@ def day_grid(conn: db.Conn, s: dict, d: date) -> dict:
                 }
             )
         columns.append({"doctor": doc, "slots": slots})
-    # bookings at times outside the grid (e.g. after a slot-length change) still show
-    grid_times = set(session_times(s))
-    stray = [dict(r) for r in rows if r["time"] not in grid_times]
+    # bookings outside the grid (after a slot-length change, or of a removed doctor) still show
+    grid_times, current = set(session_times(s)), {doc["id"] for doc in s["doctors"]}
+    stray = [
+        dict(r) for r in rows if r["time"] not in grid_times or r["resource_id"] not in current
+    ]
     return {"date": d.isoformat(), "closed": closed, "columns": columns, "stray": stray}
 
 
@@ -121,21 +149,18 @@ def free_slots(conn: db.Conn, s: dict, d: date, resource_id: str | None = None) 
     if d < now.date():
         return []
     blocks = blocks_on(conn, d)
-    taken = {
-        (r["resource_id"], r["time"])
-        for r in conn.execute(
-            "SELECT resource_id, time FROM bookings WHERE tenant_id = ? AND date = ?"
-            f" AND status IN {ACTIVE}",
-            (conn.tid, d.isoformat()),
-        )
-    }
+    active = conn.execute(
+        "SELECT resource_id, time, created_at FROM bookings WHERE tenant_id = ? AND date = ?"
+        f" AND status IN {ACTIVE}",
+        (conn.tid, d.isoformat()),
+    ).fetchall()
     doctors = [doc["id"] for doc in s["doctors"] if resource_id in (None, doc["id"])]
     out = []
     for t in session_times(s):
         if d == now.date() and _minutes(t) <= now.hour * 60 + now.minute:
             continue
         for rid in doctors:
-            if (rid, t) not in taken and not _blocking(blocks, rid, t, step):
+            if not _overlaps(s, active, rid, t) and not _blocking(blocks, rid, t, step):
                 out.append(Slot(rid, d, t))
     return out
 
@@ -243,11 +268,13 @@ def get(conn: db.Conn, booking_id: int) -> db.Row | None:
 
 
 def upcoming_for_phone(conn: db.Conn, phone: str) -> list[db.Row]:
-    today = config.now().date().isoformat()
+    """Not today's earlier visits: the desk may never have marked them done."""
+    since = config.now() - timedelta(minutes=LATE_GRACE_MIN)
+    day, time = since.date().isoformat(), f"{since:%H:%M}"
     return conn.execute(
         "SELECT * FROM bookings WHERE tenant_id = ? AND phone = ? AND status = 'booked'"
-        " AND date >= ? ORDER BY date, time",
-        (conn.tid, phone, today),
+        " AND (date > ? OR (date = ? AND time >= ?)) ORDER BY date, time",
+        (conn.tid, phone, day, day, time),
     ).fetchall()
 
 
@@ -305,11 +332,13 @@ def reschedule(
             _commit=False,
             _event="booking_status",  # a move, not a new booking
         )
-        conn.execute(
+        moved = conn.execute(
             "UPDATE bookings SET status = 'cancelled', updated_at = ?"
-            " WHERE tenant_id = ? AND id = ?",
+            " WHERE tenant_id = ? AND id = ? AND status = 'booked'",
             (db.stamp(), conn.tid, booking_id),
-        )
+        ).rowcount
+        if moved != 1:  # moved or cancelled by someone else just now: don't keep both
+            raise BookingError("NOT_FOUND", "No active booking to move")
         conn.commit()
     except Exception:
         conn.rollback()

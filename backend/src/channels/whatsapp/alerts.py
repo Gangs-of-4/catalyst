@@ -1,18 +1,19 @@
 """Outbound WhatsApp to the clinic's command numbers: urgent alerts, callbacks, summaries (C6, C10)."""
 
-from ...core import db
+from ...core import db, tenancy
 from ...core import phone as ph
 from ...core import settings as cs
 from ...providers.messaging import twilio_whatsapp
 
 
-def recipients(s: dict) -> list[str]:
-    return [n for n in (ph.normalize(x) for x in s.get("whatsapp_numbers", [])) if n]
+def recipients(conn: db.Conn, s: dict) -> list[str]:
+    """The owner's number and every listed one: the same numbers that can give commands."""
+    return tenancy.whatsapp_numbers(s, tenancy.get(conn, conn.tid)["owner_whatsapp"])
 
 
-def broadcast(s: dict, body: str) -> int:
-    """Send to every listed number. Returns how many sends succeeded."""
-    return sum(twilio_whatsapp.send(n, body) for n in recipients(s))
+def broadcast(conn: db.Conn, s: dict, body: str) -> int:
+    """Send to every recipient. Returns how many sends succeeded."""
+    return sum(twilio_whatsapp.send(n, body) for n in recipients(conn, s))
 
 
 def inbox_alert_text(item: dict) -> str:
@@ -35,4 +36,4 @@ def alert_for_inbox(conn: db.Conn, item_id: int) -> int:
     ).fetchone()
     if not row:
         return 0
-    return broadcast(cs.load(conn), inbox_alert_text(dict(row)))
+    return broadcast(conn, cs.load(conn), inbox_alert_text(dict(row)))
